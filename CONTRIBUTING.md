@@ -69,7 +69,7 @@ uv run inv pre-push
 
 E2E tests run against a deployed environment and are handled by CI after merging to `development`. See [tests/README.md](tests/README.md) for details.
 
-CI also runs a SonarCloud quality-gate scan in the `Coverage Report` job — the scan is skipped cleanly when `SONAR_TOKEN` is unset (typical on a fresh fork), so the rest of the pipeline still runs; see Phase 4.5 of [`.claude/agents/onboarding.md`](.claude/agents/onboarding.md) for the full SonarCloud bootstrap including the new-code baseline definition (#54).
+SonarCloud is currently disabled: CI does not run a scan. `sonar-project.properties` and `scripts/sonar_to_sarif.py` are kept so the steps can be restored to the `Coverage Report` job in `ci.yml`.
 
 ## Code style
 

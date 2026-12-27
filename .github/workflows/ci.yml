@@ -302,12 +302,11 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      security-events: write
       statuses: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0  # SonarCloud needs full history for blame/new-code detection
+          fetch-depth: 0  # Codecov resolves the commit from git history
 
       - name: Download unit coverage
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -418,78 +417,6 @@ jobs:
                 body,
               });
             }
-
-      # Detect whether SonarCloud is configured for this fork.
-      # A fresh fork won't have SONAR_TOKEN set yet — the SonarCloud project
-      # must be created and the token generated through the SonarCloud UI
-      # before the scan can run. Without this gate the scanner fails the
-      # whole Coverage Report job, which cascades to Deploy / E2E / Release.
-      # See #54 for the bootstrap-pattern context and the onboarding doc
-      # update that walks through the SonarCloud setup steps.
-      #
-      # When SONAR_TOKEN is unset, this step emits a `::warning::`
-      # annotation (visible in the GitHub Actions run summary, not just
-      # the step logs) so that an accidental secret deletion in a repo
-      # that previously had SonarCloud configured is loudly surfaced
-      # rather than silently fail-open. The skip is the right behaviour
-      # for fresh forks (which is why the job doesn't fail), but the
-      # warning ensures the operator notices on every PR until the
-      # secret is restored.
-      #
-      # Emits `configured=true` only when the secret is non-empty AND the
-      # PR isn't from Dependabot (Dependabot PRs run with a restricted
-      # GITHUB_TOKEN and have no access to repo secrets — see #120).
-      - name: Check SonarCloud configured
-        id: sonar_configured
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: |
-          # Order matters: check Dependabot first. Dependabot PRs run
-          # with no access to repo secrets, so SONAR_TOKEN is also empty
-          # there — if the empty-token branch ran first it would emit a
-          # misleading "secret may have been accidentally deleted"
-          # warning on every Dependabot PR. The Dependabot path is the
-          # expected/known case; the empty-token-on-non-Dependabot path
-          # is the surfaced one.
-          if [ "$PR_AUTHOR" = "dependabot[bot]" ]; then
-            echo "Dependabot PR — skipping SonarCloud steps (no secret access, see #120)."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          elif [ -z "${SONAR_TOKEN:-}" ]; then
-            echo "::warning title=SonarCloud skipped::SONAR_TOKEN is not set — SonarCloud scan skipped. Fresh fork? See .claude/agents/onboarding.md Phase 4.5. Canonical repo? The secret may have been accidentally deleted (issue #54)."
-            echo "configured=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "SonarCloud is configured — scan will run."
-            echo "configured=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: SonarCloud Scan
-        if: steps.sonar_configured.outputs.configured == 'true'
-        uses: SonarSource/sonarqube-scan-action@d209202bc7d53ff1cc128f7f907dac145c9d6ae9 # v8.3.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        # No `args:` override. `sonar.qualitygate.wait=false` is set in
-        # sonar-project.properties for every branch (#246, #541), so the old
-        # main-only override is redundant — and two places disagreeing about
-        # one setting is how it stayed `true` on development unnoticed.
-
-      - name: Fetch SonarCloud issues as SARIF
-        if: always() && steps.sonar_configured.outputs.configured == 'true'
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          curl -s -u "$SONAR_TOKEN:" \
-            "https://sonarcloud.io/api/issues/search?projectKeys=warlordofmars_channel&resolved=false&types=VULNERABILITY,SECURITY_HOTSPOT&ps=500" \
-            -o sonar-issues.json
-          python3 scripts/sonar_to_sarif.py sonar-issues.json sonar.sarif
-
-      - name: Upload SonarCloud results to GitHub Security
-        if: always() && steps.sonar_configured.outputs.configured == 'true'
-        uses: github/codeql-action/upload-sarif@f94817b9f0deeb3871261446912ae8f854d1b675 # codeql-bundle-v2.25.1
-        with:
-          sarif_file: sonar.sarif
-          category: sonarcloud
 
       - name: Upload to Codecov
         if: github.event.pull_request.user.login != 'dependabot[bot]'

@@ -52,8 +52,7 @@ jobs:
       # No `uv` / dependency-resolution step on purpose: the script imports
       # stdlib only and shells out to the runner's pre-installed `gh`, so the
       # runner's own python3 runs it directly. Nothing is resolved, built, or
-      # installed here — no setup scripts execute in this job. Same precedent
-      # as ci.yml's `python3 scripts/sonar_to_sarif.py` step.
+      # installed here — no setup scripts execute in this job.
       - name: Sweep for stale blockers
         env:
           GH_TOKEN: ${{ github.token }}
