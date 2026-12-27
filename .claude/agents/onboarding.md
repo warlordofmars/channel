@@ -514,6 +514,8 @@ gh secret set SONAR_TOKEN --body "<token>"
 
 ## Phase 4.5 — SonarCloud project + new-code baseline
 
+> **Currently disabled — skip this phase and `SONAR_TOKEN`.** The SonarCloud steps were removed from `ci.yml`. The rest of this phase applies only if they are restored.
+
 The CI `Coverage Report` job runs a SonarCloud scan that requires three things to be in place before it can succeed:
 
 1. The SonarCloud project must exist for the forked repo

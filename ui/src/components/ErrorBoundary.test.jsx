@@ -75,8 +75,10 @@ describe("ErrorBoundary", () => {
   });
 
   it("treats undefined error.message as empty without crashing", async () => {
-    // Defensive — covers the `error?.message ?? ""` branch in
-    // getDerivedStateFromError.
+    // React 18's dev build may substitute its own Error for a thrown
+    // `undefined`, depending on how jsdom reports it, so this asserts only
+    // that the fallback renders. The empty-message branches are covered by
+    // the messageless-value test below.
     function ThrowsUndefined() {
       // eslint-disable-next-line no-throw-literal
       throw undefined;
@@ -89,6 +91,23 @@ describe("ErrorBoundary", () => {
       ),
     );
     expect(screen.getByTestId("error-boundary")).toBeTruthy();
+  });
+
+  it("falls back to the default copy when the thrown value has no message", async () => {
+    // Drives `error?.message ?? ""` and the `message || "An unexpected…"`
+    // fallback in render().
+    function ThrowsMessageless() {
+      // eslint-disable-next-line no-throw-literal
+      throw {};
+    }
+    await act(async () =>
+      render(
+        <ErrorBoundary>
+          <ThrowsMessageless />
+        </ErrorBoundary>,
+      ),
+    );
+    expect(screen.getByText("An unexpected error occurred.")).toBeTruthy();
   });
 
   it("componentDidCatch tolerates a missing globalThis.console", () => {

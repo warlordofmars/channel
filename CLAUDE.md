@@ -1723,7 +1723,6 @@ Don't re-derive sub-project boundaries (A/B/C/D) here — cite the spec.
 - Docs site build
 - Infra synth + Trivy IaC scan (CloudFormation SARIF → GitHub Security tab)
 - Trivy dependency audit (SARIF → GitHub Security tab)
-- SonarCloud scan
 - On push to `development`: deploy to dev + smoke-test the dev API
   (`/health` curl; the two Phase 7c/7d e2e suites in `tests/e2e/`
   are not yet wired into CI — see backlog)
