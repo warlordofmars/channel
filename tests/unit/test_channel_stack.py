@@ -1943,3 +1943,27 @@ def test_api_role_has_ssm_read_on_admin_allowlist(prod_template):
         "Expected an IAM statement granting ssm:GetParameter on a resource "
         f"referencing {admin_logical_id}; found none."
     )
+
+
+@pytest.mark.parametrize("env", ["prod", "dev"])
+def test_deploy_task_reads_the_origin_secret_path_this_stack_creates(env, request):
+    """tasks.py and this stack each build the SSM path, so pin them together.
+
+    They disagreed for prod only: the deploy read a missing parameter, fell
+    back to the placeholder, and every CloudFront request would have been 403.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    tasks_path = Path(__file__).resolve().parents[2] / "tasks.py"
+    spec = importlib.util.spec_from_file_location("channel_tasks_paths", tasks_path)
+    assert spec is not None and spec.loader is not None
+    tasks = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tasks)
+
+    template = request.getfixturevalue(f"{env}_template")
+    names = {
+        param["Properties"]["Name"]
+        for param in template.find_resources("AWS::SSM::Parameter").values()
+    }
+    assert tasks._ssm_param_path("origin-verify-secret", env) in names

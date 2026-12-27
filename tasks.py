@@ -127,8 +127,12 @@ def _infer_next_version(ctx):
     else:
         major, minor, patch = (int(g) for g in parsed.groups())
 
+    # With no usable release tag there is no ``v0.0.0`` ref to start a range
+    # from, so walk the whole history instead. A ``v0.0.0..HEAD`` range fails
+    # in git and would make the first release a patch (0.0.1).
+    log_range = "HEAD" if last_tag == "v0.0.0" else f"{last_tag}..HEAD"
     try:
-        log = ctx.run(f"git log {last_tag}..HEAD --pretty=format:%s", hide=True).stdout.strip()
+        log = ctx.run(f"git log {log_range} --pretty=format:%s", hide=True).stdout.strip()
     except Exception:
         log = ""
 
@@ -156,8 +160,17 @@ def _aws_account(ctx) -> str:
     ).stdout.strip()
 
 
+def _ssm_param_path(name: str, env: str) -> str:
+    """Return the SSM path of a stack-created parameter.
+
+    Must match ``_ssm_path`` in ``infra/stacks/channel_stack.py``: prod has no
+    env segment.
+    """
+    return f"/channel/{name}" if env == "prod" else f"/channel/{env}/{name}"
+
+
 def _origin_verify_secret(ctx, env: str) -> str:
-    """Read /channel/<env>/origin-verify-secret from SSM.
+    """Read the env's origin-verify-secret from SSM (see ``_ssm_param_path``).
 
     Passed to the CDK stack as the ``origin_verify_secret`` context value so
     the CloudFront origin custom-header is a literal string, not a CFN
@@ -173,7 +186,7 @@ def _origin_verify_secret(ctx, env: str) -> str:
     """
     return (
         ctx.run(
-            f"aws ssm get-parameter --name /channel/{env}/origin-verify-secret"
+            f"aws ssm get-parameter --name {_ssm_param_path('origin-verify-secret', env)}"
             " --query Parameter.Value --output text",
             hide=True,
             warn=True,
