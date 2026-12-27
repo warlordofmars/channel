@@ -5,7 +5,7 @@ Thanks for your interest in contributing! This guide covers local dev setup, the
 ## Prerequisites
 
 - Python 3.12+
-- Node 20+
+- Node 24+
 - Docker (for DynamoDB Local in integration tests)
 - [uv](https://docs.astral.sh/uv/) — all Python dependency management goes through `uv`, never `pip`
 
