@@ -578,7 +578,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             target: --mac
             binary: desktop/release/mac-universal/Channel.app/Contents/MacOS/Channel
           - os: windows-latest
@@ -692,7 +692,7 @@ jobs:
           # `channel` via linux.executableName in electron-builder.yml.
           PRODUCT="${{ steps.api-base.outputs.product_name }}"
           case "${{ matrix.os }}" in
-            macos-14)        BIN="desktop/release/mac-universal/$PRODUCT.app/Contents/MacOS/$PRODUCT" ;;
+            macos-15)        BIN="desktop/release/mac-universal/$PRODUCT.app/Contents/MacOS/$PRODUCT" ;;
             windows-latest)  BIN="desktop/release/win-unpacked/$PRODUCT.exe" ;;
             ubuntu-latest)   BIN="desktop/release/linux-unpacked/channel" ;;
           esac
@@ -731,7 +731,7 @@ jobs:
           # outputs are already in the stable-URL form. Just move them into
           # a single dist/ directory for gh release create. Universal mac
           # build → one Channel-mac.dmg; arm64+x64 split is gone.
-          mv "ci-artifacts/channel-desktop-macos-14/Channel-mac.dmg"             dist/Channel-mac.dmg
+          mv "ci-artifacts/channel-desktop-macos-15/Channel-mac.dmg"             dist/Channel-mac.dmg
           mv "ci-artifacts/channel-desktop-windows-latest/Channel-Setup.exe"     dist/Channel-Setup.exe
           mv "ci-artifacts/channel-desktop-ubuntu-latest/Channel-linux.AppImage" dist/Channel-linux.AppImage
           mv "ci-artifacts/channel-desktop-ubuntu-latest/Channel-linux.deb"      dist/Channel-linux.deb
@@ -821,7 +821,7 @@ jobs:
     name: Publish desktop (macOS)
     needs: [desktop]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
-    runs-on: macos-14
+    runs-on: macos-15
     # GitHub environment picks up the right AWS_*_DEPLOY_ROLE_ARN secret
     # per branch (development pushes use the development env's secret,
     # main pushes use production's).
