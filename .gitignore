@@ -39,6 +39,8 @@ infra/cdk.out/
 .claude/*
 !.claude/agents
 !.claude/skills
+# Project-scoped MCP client config — can carry server URLs and auth tokens (#626)
+.mcp.json
 .autonomous-progress
 
 # Electron desktop app
