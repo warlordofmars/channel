@@ -498,9 +498,39 @@ jobs:
           name: coverage-js
           path: ui/coverage/lcov.info
 
+  # The version a release from this commit would carry. Computed before the
+  # `release` job tags anything, so the desktop builds can embed it. Runs on
+  # every event so a break shows up on a PR rather than mid-release.
+  next-version:
+    name: Resolve next version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # version inference reads tags and full history
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "latest"
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Infer version
+        id: version
+        run: |
+          VERSION=$(uv run --locked --no-sync --no-build inv version)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version: '$VERSION'"; exit 1; }
+          echo "Next version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
   desktop:
     name: "Desktop build (${{ matrix.os }})"
-    needs: [frontend]
+    needs: [frontend, next-version]
     strategy:
       fail-fast: false
       matrix:
@@ -537,7 +567,9 @@ jobs:
             echo "url=https://channel.warlordofmars.net" >> "$GITHUB_OUTPUT"
             echo "product_name=Channel" >> "$GITHUB_OUTPUT"
             echo "app_id=net.warlordofmars.channel.desktop" >> "$GITHUB_OUTPUT"
-            echo "version=$BASE_VERSION" >> "$GITHUB_OUTPUT"
+            # Not $BASE_VERSION: package.json already says 0.0.0, and
+            # `npm version` exits 1 when asked for the current version.
+            echo "version=${{ needs.next-version.outputs.version }}" >> "$GITHUB_OUTPUT"
           else
             echo "url=https://channel-dev.warlordofmars.net" >> "$GITHUB_OUTPUT"
             echo "product_name=Channel - Dev" >> "$GITHUB_OUTPUT"
@@ -746,8 +778,15 @@ jobs:
 
   publish-desktop-mac:
     name: Publish desktop (macOS)
-    needs: [desktop]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+    # `release` owns the version on main and is skipped on development, so
+    # `!cancelled()` is needed to keep that skip from skipping this job too.
+    needs: [desktop, release]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.desktop.result == 'success' &&
+      (github.ref == 'refs/heads/development' ||
+       (github.ref == 'refs/heads/main' && needs.release.result == 'success'))
     runs-on: macos-15
     # GitHub environment picks up the right AWS_*_DEPLOY_ROLE_ARN secret
     # per branch (development pushes use the development env's secret,
@@ -803,12 +842,14 @@ jobs:
         id: version
         working-directory: desktop
         run: |
-          BASE=$(node -p "require('./package.json').version")
           CHANNEL="${{ steps.env.outputs.channel }}"
           if [[ "$CHANNEL" == "dev" ]]; then
+            BASE=$(node -p "require('./package.json').version")
             VERSION="${BASE}-dev.${{ github.run_number }}"
           else
-            VERSION="${BASE}"
+            # Same version the `release` job tagged. package.json stays at
+            # 0.0.0, and no v0.0.0 release ever exists to upload to.
+            VERSION="${{ needs.release.outputs.version }}"
           fi
           npm version --no-git-tag-version "$VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
@@ -936,24 +977,33 @@ jobs:
             --paths "/updates/${{ steps.env.outputs.channel }}/latest-mac.yml" \
                     "/updates/${{ steps.env.outputs.channel }}/Channel-mac.dmg"
 
-      - name: Upload signed assets to GitHub release (main only)
+      # This job builds macOS only; the other installers come from the matrix.
+      - name: Download Windows installers (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: channel-desktop-windows-latest
+          path: ci-artifacts/windows
+
+      - name: Download Linux installers (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: channel-desktop-ubuntu-latest
+          path: ci-artifacts/linux
+
+      - name: Upload installers to GitHub release (main only)
         if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
-          # Wait up to 5 min for the release to be created by the `release` job.
-          for i in {1..30}; do
-            if gh release view "v$VERSION" >/dev/null 2>&1; then break; fi
-            echo "Waiting for release v$VERSION to exist... ($i/30)"
-            sleep 10
-          done
           gh release upload "v$VERSION" \
             desktop/release/Channel-mac.dmg \
-            desktop/release/*.exe \
-            desktop/release/*.deb \
-            desktop/release/*.rpm \
-            desktop/release/*.AppImage \
+            ci-artifacts/windows/Channel-Setup.exe \
+            ci-artifacts/linux/Channel-linux.deb \
+            ci-artifacts/linux/Channel-linux.rpm \
+            ci-artifacts/linux/Channel-linux.AppImage \
             --clobber
 
   notify-pipeline-failure:
@@ -1221,9 +1271,6 @@ jobs:
           # a DIFFERENT SHA (e.g. created by mistake or by a previous
           # buggy run), halt — silently advancing past would publish a
           # release that doesn't reflect the merged main commit.
-          # publish-desktop-mac waits up to 5 min for `gh release view`,
-          # so as long as the release exists *and* the tag matches HEAD,
-          # the downstream step is happy.
           HEAD_SHA=$(git rev-parse HEAD)
           REMOTE_TAG_SHA=$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')
           if [ -n "$REMOTE_TAG_SHA" ]; then

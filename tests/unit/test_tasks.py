@@ -12,6 +12,8 @@ any tag that still isn't ``vX.Y.Z``-form.
 from __future__ import annotations
 
 import importlib.util
+import shlex
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -128,11 +130,55 @@ def test_prerelease_v_tag_degrades_gracefully():
     assert _infer_next_version(ctx) == "0.1.0"
 
 
-def test_unparseable_tag_resets_log_range_to_v000():
-    """After the parse fallback, the git log range must use v0.0.0, not the bad tag."""
+def test_unparseable_tag_resets_log_range_to_full_history():
+    """After the parse fallback, the git log must cover all history, not the bad tag."""
     ctx = FakeCtx(describe="dev", log="")
     _infer_next_version(ctx)
-    assert ctx.commands[1].startswith("git log v0.0.0..HEAD")
+    assert ctx.commands[1].startswith("git log HEAD ")
+
+
+def test_first_release_in_a_real_untagged_repo_counts_feat_commits(tmp_path):
+    """Real git: a ``v0.0.0..HEAD`` range is fatal when no such tag exists.
+
+    The FakeCtx tests above can't see that, which is how the first release
+    would have shipped as 0.0.1.
+    """
+
+    def git(cmd: str) -> SimpleNamespace:
+        return subprocess.run(
+            shlex.split(cmd), cwd=tmp_path, check=True, capture_output=True, text=True
+        )
+
+    git("git init -q")
+    identity = "-c user.name=t -c user.email=t@example.com -c commit.gpgsign=false"
+    git(f"git {identity} commit -q --allow-empty -m 'feat: first feature'")
+    git(f"git {identity} commit -q --allow-empty -m 'fix: later fix'")
+    git("git tag dev")
+
+    ctx = SimpleNamespace(run=lambda cmd, hide=False: git(cmd))
+    assert _infer_next_version(ctx) == "0.1.0"
+
+
+# ── deploy reads the origin secret from the path the stack creates ───────────
+
+
+@pytest.mark.parametrize(
+    ("env", "path"),
+    [
+        ("prod", "/channel/origin-verify-secret"),
+        ("dev", "/channel/dev/origin-verify-secret"),
+    ],
+)
+def test_origin_verify_secret_reads_the_stack_parameter_path(env, path):
+    """A wrong path silently falls back to the placeholder, so CloudFront 403s."""
+    commands: list[str] = []
+
+    def run(cmd: str, **_: object) -> SimpleNamespace:
+        commands.append(cmd)
+        return SimpleNamespace(stdout="s3cret\n")
+
+    assert channel_tasks._origin_verify_secret(SimpleNamespace(run=run), env) == "s3cret"
+    assert f"--name {path} " in commands[0]
 
 
 # ── worktree_setup runs the fresh-checkout dependency prep (#333) ─────────────

@@ -102,7 +102,7 @@ created empty and nobody is subscribed yet. The stack deploy itself
 succeeds; what fails is the assertion that prod is ready to be
 considered live.
 
-1. **Deploy.** `AlarmTopic` and the `/channel/prod/alarm-email` SSM
+1. **Deploy.** `AlarmTopic` and the `/channel/alarm-email` SSM
    parameter are created, the latter holding
    `CHANGE_ME_ON_FIRST_DEPLOY`.
 
@@ -110,7 +110,7 @@ considered live.
    alarm response; it is not itself the delivery path.
 
    ```bash
-   aws ssm put-parameter --name /channel/prod/alarm-email \
+   aws ssm put-parameter --name /channel/alarm-email \
      --value 'alerts@example.com' --type String --overwrite
    ```
 
