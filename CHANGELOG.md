@@ -7,8 +7,74 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.1.0 — 2026-12-27
+
+First production release, served at `channel.warlordofmars.net`. It covers
+everything since Channel was forked from the `agentcore-starter` template.
+PR and issue numbers refer to this repository; work inherited from the
+template is described without numbers, because the template's numbering
+does not match this repo's.
+
 ### Added
 
+- The Channel web app and marketing site: OKLCH design tokens and the route
+  shell, a ten-page marketing site, the chat app shell with Google sign-in,
+  the Conversation view, Projects, Artifacts and Customize (#4, #7, #8, #18,
+  #21, #24), plus a Docs link into the VitePress docs site (#287).
+- Persistent chats in DynamoDB with a CRUD API (#48), archive (#161, #164),
+  copy-to-clipboard (#159), composer dictation through the Web Speech API
+  (#160), per-message thumbs feedback (#170), an effort tier that sets the
+  Bedrock `max_tokens` budget (#165), and assistant Markdown rendering,
+  including Mermaid diagrams as SVG (#67, #409).
+- A desktop app for macOS, Windows and Linux. It is an Electron wrapper
+  around the same SPA that signs in through the system browser and a
+  loopback redirect (#23). macOS builds are signed, notarized and kept
+  current by an electron-updater feed served from CloudFront `/updates/*`
+  (#43, #44, #45, #52, #86). Every build from `development` publishes to the
+  `dev` pre-release (#30).
+- File attachments: a private S3 bucket with presign and finalize endpoints,
+  files forwarded to the model as multipart content blocks, a drop zone and
+  paste-to-attach in the composer, and an e2e suite (#187, #189, #193, #194,
+  #195, #203, #204, #386).
+- A unified asset model (`ASSET#` rows plus the `AssetOwnerIndex` GSI) with a
+  REST surface, inline asset cards in the transcript, a real Artifacts browse
+  view with its panel, and inline image, CSV table, Markdown document and
+  code previews (#339, #340, #348, #349, #364, #366, #381, #408).
+- A `web_fetch` tool for reading a given URL directly (#255).
+- MCP registry additions: static-token (PAT) servers (#382), a per-server
+  tool budget to curb per-turn token burn (#396), GitHub as a featured
+  first-party server with one-click Enable (#403, #412), and awareness of
+  Channel's own development system, read live through the GitHub tools
+  (#415).
+- Long-chat context: proactive compression with native token counts (#226),
+  then a token-budgeted history window with a rolling head summary of the
+  turns that scroll out of it (#463).
+- Agent-callable `remember` / `recall` memory tools (#398), plus user control
+  over stored memory: full export (#523), forget by record, chat, date or
+  everything (#546), correcting a stale note (#594), and a "What Channel
+  remembers" section in Customize (#525).
+- Sessions that survive the access token's 1-hour TTL:
+  - logout with a `jti` denylist (#166, #298);
+  - server-side, hard-rotated refresh tokens with reuse detection (#443,
+    #456, #464);
+  - silent refresh in the SPA, serialised across tabs with a Web Lock (#488,
+    #572);
+  - desktop refresh tokens kept in the OS keychain (#500);
+  - per-family rate limiting on `/auth/refresh` (#491);
+  - a sessions API and a signed-in-devices view with per-device and
+    all-device sign-out (#460, #591).
+- An admin area, gated by role, with user list and detail views and a
+  CloudWatch metrics dashboard (#330, #331, #338, #342, #343, #346), plus an
+  admin-only audit-log query endpoint that records every read of the log
+  (#610).
+- Observability: request and Bedrock SLIs, live CloudWatch alarms and a
+  dashboard (#462), separate counters for tool-driven and hook-driven memory
+  activity (#426), and a release gate that requires a confirmed subscriber
+  on the prod alarm topic (#585).
+- A responsive mobile layout (#427) and an installable PWA (#440).
+- Fail-closed startup: the API refuses to start while any SSM secret still
+  holds its `CHANGE_ME_ON_FIRST_DEPLOY` placeholder (inherited from the
+  template).
 - Memory read model + `GET /api/memory/records` (#475, epic #129). The
   first honest answer to "what does Channel remember about me": the new
   endpoint enumerates the caller's AgentCore Memory grouped by chat,
@@ -82,7 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kill switch only). A separate `CodeExecLambda` CDK construct runs user
   Python in a subprocess on a least-privilege IAM role (no DDB / S3 /
   Bedrock / Secrets / SSM — pure compute), with SnapStart on Python 3.13,
-  reserved-concurrency 5, no VPC, 270s subprocess cap, 20 KB stdout / 5 KB
+  reserved-concurrency 5 (since moved into a zero-egress VPC; see
+  Changed), 270s subprocess cap, 20 KB stdout / 5 KB
   stderr length caps, `/tmp` wiped at entry, and post-exec `/tmp/*.png|jpg`
   harvest (≤3 × 1 MB base64-encoded) with symlink-escape rejection.
   Sci-stack pre-installed (numpy, pandas, matplotlib, requests, httpx,
@@ -178,6 +245,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Security:** the code-exec sandbox Lambda now runs in a dedicated
+  `PRIVATE_ISOLATED` VPC (no IGW, no NAT, no endpoints) with a zero-egress
+  security group. This closes the prompt injection → code execution →
+  exfiltration path (#312, threat model in #249).
+- **Security:** the admin role has its own default-deny allowlist,
+  `admin-allowed-emails`, separate from the sign-in allowlist. Before this,
+  everyone who could sign in was an admin (#609).
+- Recall is relevance-gated rather than recency-only. An off-topic turn
+  injects nothing, a topical one gets a smaller and better block, and
+  recalled fragments are labelled with their source chat (#577, #550).
+- `DEFAULT_SYSTEM_PROMPT` now covers identity, continuity, how to frame
+  recalled context, calibration and tool-use discipline (#192, #448).
+- New users default to Sonnet 4.6 instead of Opus 4.6 (#395).
+- The per-server MCP tool budget ranks read-only tools first, and the
+  deployed budget is widened to 35 so write tools survive the cap (#560,
+  #564).
+- The agent layer moved to Strands. `src/channel/agents/inline_agent.py`
+  and `src/channel/agents/bedrock.py` were removed as superseded.
 - Desktop app default window size is now **1280 × 900** (landscape)
   instead of 880 × 800 (nearly square). The previous default looked
   cramped next to the sidebar; the new size gives the conversation
@@ -211,15 +296,86 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - ModelPicker now sources valid model IDs from `GET /api/models` with
   the static MODELS array as fallback when the API is unavailable.
 
-### Removed
-
-- `src/channel/agents/inline_agent.py` and `src/channel/agents/bedrock.py`
-  — superseded by Strands.
-- Stale `(FastAPI + Mangum)` comment in the CDK stack docstring (the
-  project has been on AWSLWA since pre-7a).
-
 ### Fixed
 
+- The prod release path, repaired before it ever ran (#625):
+  - the next version is resolved before the desktop matrix builds;
+  - the macOS publish waits for the GitHub release to exist;
+  - `inv deploy --env prod` reads the origin secret from the prod SSM path,
+    which has no env segment;
+  - version inference walks the full history while no `v*` tag exists.
+  Related: inference only considers `v*` tags (#323), and the release job is
+  idempotent and uses this curated CHANGELOG as its notes (#141).
+- **Security:** prompt-injection hardening at every seam where untrusted
+  text meets a prompt:
+  - the auto-titler labels chats instead of replying to them (#372);
+  - forged Markdown headings, recall group headers, fence delimiters and
+    turn bullets are defused (#524, #532, #547, #555);
+  - the follow-ups prompt is framed and capped (#549);
+  - defused forgeries are counted (#586).
+  The trust model is ADR-0011 (#539).
+- **Security:** in the desktop app, off-origin links open in the system
+  browser, and the preload bridge never attaches to a foreign origin
+  (#484).
+- **Security:** the Google-auth bypass is enabled only by exactly `"1"`
+  (#450), and the desktop dev bypass no longer silently signs in deployed-dev
+  users as the placeholder account (#217). Inherited from the template: the
+  bypass is never set on deployed prod, and `ALLOWED_EMAILS` is enforced on
+  the OAuth callback.
+- **Security:** dependency advisories cleared across Python, `ui/` and
+  `desktop/` (#306, #515, #567, #579, #624).
+- CSP violation reports now actually arrive. A dangling `report-to`
+  suppressed `report-uri` in Chromium, so nothing was delivered. Three
+  measured violation classes are now allowlisted. The policy stays
+  Report-Only until the inline-script class is resolved (#611).
+- Long chats no longer lose recent context. History loads newest-first,
+  and chats past 200 messages page backwards instead of showing only the
+  oldest 200 (#254, #271).
+- Chat failures are visible and recoverable:
+  - stream failures arrive as an SSE error frame with an inline chip
+    (#310);
+  - 4xx and 404 refusals restore the composer input (#314, #455);
+  - Bedrock throttles fail fast, and idle keepalives cover the whole stream
+    (#401, #420);
+  - sending is blocked while an attachment has failed (#379).
+- Recall injects into the system prompt, not into the user's message
+  (#96, #97).
+- Sign-in edge cases:
+  - OAuth state persists in DynamoDB, so concurrent Lambdas can complete a
+    login (inherited);
+  - the route gate renews an expired token before bouncing to login (#522);
+  - session end soft-redirects instead of reloading the page (#529).
+- Preferences:
+  - cross-device sync reads are strongly consistent (#163);
+  - failed preference writes are surfaced instead of swallowed (#573,
+    #581);
+  - the "Suggest follow-ups" pref is honoured by both the SPA and the
+    server (#473).
+- Tool reliability:
+  - `web_search` is async and uses the correct crawl timeout unit (#225,
+    #322), and now calls Exa's REST API directly so its error tokens fire
+    (#540);
+  - large MCP tool results are bounded before they reach Bedrock (#404);
+  - empty-text memory events are skipped (#402);
+  - the live tool list outranks stale capability claims in the prompt
+    (#563).
+- Mobile layout:
+  - the app is sized from the window rather than the layout viewport;
+  - the composer sits flush in the thumb zone above the home indicator;
+  - secondary views no longer overflow sideways;
+  - popovers stay inside the viewport.
+  (#471, #489, #502, #507, #508, #510, #517, #519, #580, #584)
+- Infra:
+  - the origin-verify secret is baked in at synth time instead of through a
+    CloudFormation dynamic reference that went stale (#6);
+  - two WAF managed rules that blocked OAuth callbacks are in count mode
+    (#82, #83);
+  - `/docs/` serves its index (#272);
+  - the desktop `app://` origin is allowed on attachment CORS (#385);
+  - the Lambda asset fingerprint is stable across worktrees (#317, #336).
+- Desktop updates install on quit-and-relaunch (#223, #242). The Download
+  page links the right release channel per environment (#80, #142, #191,
+  #218).
 - **Security:** the AgentCore `actorId` derivation is now injective, so
   two distinct users can no longer share a memory partition (#474). The
   old mapping replaced every disallowed character with `_`, which
@@ -277,6 +433,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Meta
 
+- The agent-driven development system, inherited from the template:
+  - orchestrator, issue-worker, design-review, code-reviewer and
+    backlog-manager agents, plus project skills and ADRs;
+  - W1–W7 push discipline;
+  - the mechanical scope check for `agent-safe` PRs.
+  Added since the fork:
+  - a `file-issue` skill (#399) and real Copilot review requests with an
+    auto-merge stuck detector (#416);
+  - a stale-blocker sweep (#461, #578);
+  - `inv worktree-setup` (#369), per-run DynamoDB Local tables (#493) and
+    collision-proof worker scratch space (#589).
+- CI and supply chain:
+  - the 100% combined-coverage gate runs in `inv pre-push` (#140);
+  - workflow installs are lockfile-driven with `--ignore-scripts` (#492);
+  - a check catches action pins whose SHA disagrees with their version
+    comment (#590, #608);
+  - a Slack alert fires when the main → development back-merge conflicts
+    (#139);
+  - the PITR backup-restore test fails legibly, and its unrunnable schedule
+    is disabled until prod has history (#458);
+  - CI moved to Node 24 and macOS 15 runners, Dependabot is unblocked, and
+    SonarCloud is deliberately disabled (#624).
+- `.mcp.json` is git-ignored, so a local MCP client config, which can carry
+  server URLs and tokens, cannot be committed (#627).
+- ADR-0009 unified context budget (#180), ADR-0010 desktop release pipeline
+  and macOS signing (#89), ADR-0011 trust classes at prompt-assembly seams
+  (#539). The README now describes Channel the product rather than the
+  template (#407).
+- Removed a stale `(FastAPI + Mangum)` comment from the CDK stack docstring;
+  the project has been on AWSLWA since before 7a.
 - Cleared the last pockets of `agentcore-starter` template residue from
   the developer-facing surfaces the earlier sweeps missed (#453,
   following #262/#263/#264). `ui/README.md` carried a local-API command
@@ -399,7 +585,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and frozen historical records under `docs/adr/`, `docs/retros/`,
   `docs/superpowers/`, and past CHANGELOG sections.
 - Web search design doc: `docs/superpowers/specs/2026-06-07-182-web-search-design.md`.
-- `strands-agents-tools` pinned in `pyproject.toml` for the native Exa wrapper.
+- `strands-agents-tools` was pinned for the native Exa wrapper, then dropped
+  once web search moved to Exa's REST API (#540, #557).
 - Memory invariant lifted into the `_payload_from_messages` docstring +
   hardened via a recursive structural walker in tests: tool payloads
   (`toolUse` / `toolResult` blocks) never persist to AgentCore Memory
