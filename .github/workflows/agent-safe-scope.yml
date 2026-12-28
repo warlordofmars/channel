@@ -1,0 +1,80 @@
+name: agent-safe scope check
+
+# Mechanical scope-boundary backstop for `agent-safe` PRs (issue #77).
+# When a PR's linked issue is labelled `agent-safe`, the PR's diff must stay
+# inside the issue's stated scope. This workflow runs the same check that
+# `code-reviewer` runs pre-merge — the second layer of defence-in-depth so a
+# slipped-through breach (PR #76 scenario) gets blocked at the branch
+# protection layer regardless of whether the agent loop noticed.
+#
+# Trigger types per issue #77 refinements §"Race condition handling":
+#   opened       — fire on PR creation
+#   synchronize  — fire on every push (catches diff drift)
+#   labeled      — fire when labels change on the PR (cheap; lets the
+#                  script re-resolve the linked issue's labels too)
+#   unlabeled    — symmetric with labeled
+#   edited       — fire when the PR body is edited (the body's
+#                  `Closes #N` line is the source of truth for the linked
+#                  issue, so an edit can change the gate's resolution)
+#
+# The job runs unconditionally on every PR. The `agent-safe` label lives on
+# the linked **issue** (per CLAUDE.md taxonomy), not on the PR, so a
+# conditional like `contains(...labels.*.name, 'agent-safe')` evaluated
+# against the PR's labels would skip nearly every real agent-safe PR.
+# Instead, the script resolves the linked issue's labels via `gh` and emits
+# a no-op PASS when `agent-safe` is absent.
+#
+# Branch protection: this check must be added to the required-checks list
+# for `development` (and `main`) for the gate to actually block merge —
+# that's a manual one-time setup step. See PR #77 follow-ups.
+
+on:
+  pull_request:
+    types: [opened, synchronize, labeled, unlabeled, edited]
+  # Issue label changes can invalidate a previously-passing scope
+  # evaluation without any new commits hitting the PR's head branch
+  # (issue #88). The companion workflow `agent-safe-scope-issue-retrigger.yml`
+  # discovers PRs linked to an issue whose labels changed and re-dispatches
+  # this workflow against each PR's head ref so branch protection sees a
+  # fresh result. (Issue body/title edits are out of scope for #88; file a
+  # follow-up if body-driven retrigger is needed.)
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "PR number to re-evaluate (required when dispatched manually or by the issue-retrigger workflow)."
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  scope-check:
+    name: Scope check (agent-safe PRs)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `check_agent_safe_scope.py` is stdlib-only, so this job needs an
+      # interpreter, not a package manager — and a job that installs no
+      # packages has no install to harden (#441). This replaced `uv run`,
+      # which was implicitly syncing the whole project environment (~150
+      # packages) just to run a stdlib script. `python-version-file` keeps
+      # the interpreter pinned to the project's own .python-version, which
+      # is what the `uv run` form was there for.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: .python-version
+
+      - name: Run scope check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Resolve PR_NUMBER from whichever trigger fired. `pull_request`
+          # supplies `event.pull_request.number`; `workflow_dispatch` supplies
+          # `event.inputs.pr_number`. Exactly one is non-empty per run.
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          python scripts/check_agent_safe_scope.py --pr "$PR_NUMBER"

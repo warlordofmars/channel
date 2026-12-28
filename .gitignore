@@ -22,6 +22,7 @@ htmlcov/
 coverage-unit/
 coverage-js/
 coverage-combined/
+.vite/
 
 # CDK
 infra/cdk.out/
@@ -34,7 +35,16 @@ infra/cdk.out/
 .env
 .env.*
 
-# Claude Code — ignore personal settings/memory but track shared agent definitions
+# Claude Code — ignore personal settings/memory but track shared agent definitions and skills
 .claude/*
 !.claude/agents
+!.claude/skills
+# Project-scoped MCP client config — can carry server URLs and auth tokens (#626)
+.mcp.json
 .autonomous-progress
+
+# Electron desktop app
+desktop/node_modules/
+desktop/dist-main/
+desktop/dist-renderer/
+desktop/release/

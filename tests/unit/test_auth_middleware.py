@@ -3,13 +3,14 @@
 
 import os
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-os.environ.setdefault("STARTER_JWT_SECRET", "test-secret-for-unit-tests")
+os.environ.setdefault("CHANNEL_JWT_SECRET", "test-secret-for-unit-tests")
 
-from starter.api._auth import require_admin, require_mgmt_user  # noqa: E402
-from starter.auth.tokens import issue_mgmt_jwt  # noqa: E402
+from channel.api._auth import require_admin, require_mgmt_user  # noqa: E402
+from channel.auth.tokens import issue_mgmt_jwt  # noqa: E402
 
 
 def _admin_token() -> str:
@@ -68,3 +69,32 @@ def test_require_admin_rejects_non_admin():
     token = _user_token()
     resp = _client.get("/admin-only", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 403
+
+
+def test_require_mgmt_user_rejects_revoked_jti(monkeypatch):
+    """A token whose jti was revoked at logout is rejected with 401 (#240).
+
+    The denylist read itself lives in ``decode_mgmt_jwt`` since #291, so
+    the seam is patched there; what this test pins is the *dependency's*
+    contract — revocation surfaces as a 401, not a 500 or a pass.
+    """
+    monkeypatch.setattr("channel.auth.tokens.is_jti_denied", lambda _jti: True)
+    resp = _client.get("/me", headers={"Authorization": f"Bearer {_user_token()}"})
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Token revoked"
+
+
+def test_require_mgmt_user_propagates_denylist_read_failure(monkeypatch):
+    """A denylist read error is not a JWTError, so it must not become a 401 (#291).
+
+    Failing open (or degrading to "invalid token") would make revocation
+    bypassable by inducing DynamoDB errors; the storage failure surfaces
+    like any other DDB-backed endpoint's would.
+    """
+
+    def _boom(_jti: str) -> bool:
+        raise RuntimeError("dynamodb unavailable")
+
+    monkeypatch.setattr("channel.auth.tokens.is_jti_denied", _boom)
+    with pytest.raises(RuntimeError, match="dynamodb unavailable"):
+        _client.get("/me", headers={"Authorization": f"Bearer {_user_token()}"})

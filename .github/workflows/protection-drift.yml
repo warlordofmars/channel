@@ -1,0 +1,89 @@
+# Copyright (c) 2026 John Carter. All rights reserved.
+# Detect drift between `infra/branch-protection.expected.json` and the live
+# branch-protection / repo-merge state on GitHub. Issue #52: without this
+# guardrail, someone editing protection in the GitHub UI without updating
+# the snapshot leaves onboarding's Phase 1.5 verification step producing
+# false negatives for forks.
+#
+# Trigger surface:
+#   - Weekly cron — catches drift even when no PRs are open
+#   - Push to development — catches snapshot edits as soon as they land
+#   - workflow_dispatch — manual re-check when investigating drift reports
+#
+# Token scope (important):
+#   The default `GITHUB_TOKEN` does not have permission to read branch
+#   protection settings — the `permissions:` block has no `administration:`
+#   key, and `GET /repos/{owner}/{repo}/branches/{branch}/protection`
+#   requires the `administration: read` token scope. The workflow checks
+#   for an opt-in `BRANCH_PROTECTION_TOKEN` secret (a fine-grained PAT
+#   with `Administration: Read`) and skips gracefully when it isn't
+#   present. Forks that want the drift check to actually run should add
+#   that secret per the instructions in `CONTRIBUTING.md`
+#   (§"Branch protection snapshot").
+#
+# Why a workflow-level skip rather than failing loudly:
+#   The whole point of #52 is to keep template hygiene high without
+#   demanding new secrets at fork-time. A loud failure on every push to
+#   `development` would create exactly the kind of false-negative noise
+#   the check was supposed to prevent. A skip-with-notice keeps the
+#   contract honest: when the secret is provided, the check is
+#   authoritative; when it isn't, the workflow says so and exits 0.
+name: Branch Protection Drift Check
+
+on:
+  schedule:
+    - cron: "0 7 * * 1" # Every Monday at 07:00 UTC (1h after the security scan)
+  push:
+    branches:
+      - development
+    paths:
+      - "infra/branch-protection.expected.json"
+      - "scripts/check_branch_protection_drift.py"
+      - ".github/workflows/protection-drift.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Detect snapshot drift
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Skip if no PAT secret is configured
+        id: gate
+        env:
+          BRANCH_PROTECTION_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+        run: |
+          if [ -z "${BRANCH_PROTECTION_TOKEN:-}" ]; then
+            echo "::notice title=Drift check skipped::BRANCH_PROTECTION_TOKEN secret is not set; cannot read branch-protection settings. Add a fine-grained PAT with 'Administration: Read' to enable this check."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # `check_branch_protection_drift.py` is stdlib + `gh` only, so this job
+      # needs an interpreter, not a package manager — and a job that installs
+      # no packages has no install to harden (#441). This replaced `uv run`,
+      # which was implicitly syncing the whole project environment just to run
+      # a stdlib script. `python-version-file` keeps the interpreter pinned to
+      # the project's own .python-version, which is what the `uv run` form was
+      # there for.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          python-version-file: .python-version
+
+      - name: Run drift check
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          # Use the opt-in PAT for the branch-protection API; the default
+          # GITHUB_TOKEN lacks the `administration: read` scope.
+          GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+        run: |
+          set -euo pipefail
+          python scripts/check_branch_protection_drift.py \
+            --owner "${GITHUB_REPOSITORY%%/*}" \
+            --repo  "${GITHUB_REPOSITORY##*/}"

@@ -1,11 +1,11 @@
-# Contributing to AgentCore Starter
+# Contributing to Channel
 
 Thanks for your interest in contributing! This guide covers local dev setup, the test workflow, and how to open a PR.
 
 ## Prerequisites
 
 - Python 3.12+
-- Node 20+
+- Node 24+
 - Docker (for DynamoDB Local in integration tests)
 - [uv](https://docs.astral.sh/uv/) — all Python dependency management goes through `uv`, never `pip`
 
@@ -13,7 +13,7 @@ Thanks for your interest in contributing! This guide covers local dev setup, the
 
 ```bash
 git clone <your-fork>
-cd agentcore-starter
+cd channel
 
 # Python deps (creates .venv automatically)
 uv sync --all-extras
@@ -32,8 +32,8 @@ uv run inv install-hooks
 uv run inv dev
 
 # Or start the API manually (port 8001)
-STARTER_BYPASS_GOOGLE_AUTH=1 \
-uv run uvicorn starter.api.main:app --port 8001 --reload
+CHANNEL_BYPASS_GOOGLE_AUTH=1 \
+uv run uvicorn channel.api.main:app --port 8001 --reload
 
 # React UI (port 5173)
 cd ui && npm run dev
@@ -69,6 +69,8 @@ uv run inv pre-push
 
 E2E tests run against a deployed environment and are handled by CI after merging to `development`. See [tests/README.md](tests/README.md) for details.
 
+SonarCloud is currently disabled: CI does not run a scan. `sonar-project.properties` and `scripts/sonar_to_sarif.py` are kept so the steps can be restored to the `Coverage Report` job in `ci.yml`.
+
 ## Code style
 
 - **Python**: [ruff](https://docs.astral.sh/ruff/) for lint + format, [mypy](https://mypy-lang.org/) for type checking
@@ -98,6 +100,12 @@ uv sync --all-extras       # sync all deps from lockfile
 - Use descriptive branch names: `feat/my-feature`, `fix/bug-description`, `docs/update-readme`
 - Every PR must reference the associated GitHub issue: `Closes #NNN`
 - Squash merge to `development`; `--merge` commits for `development → main` releases
+
+## Branch protection snapshot
+
+`infra/branch-protection.expected.json` is the canonical record of the template repo's branch protection (`main`, `development`) and merge settings. The `Branch Protection Drift Check` workflow (`.github/workflows/protection-drift.yml`) runs weekly and on every push to `development` that touches the snapshot, comparing the file to the live GitHub state and failing on any drift. If you intentionally change protection or merge settings, refresh the snapshot in the same PR by re-fetching the relevant API responses (`gh api /repos/{owner}/{repo}` for repo settings, `gh api /repos/{owner}/{repo}/branches/{branch}/protection` for each protected branch) and merging the new fields back into the file.
+
+The drift workflow needs a `BRANCH_PROTECTION_TOKEN` repo secret (a fine-grained PAT with `Administration: Read` on this repo) to read branch protection. Without it, the workflow emits a notice and exits 0 — the default `GITHUB_TOKEN` does not have a workflow-level `administration: read` scope. Forks that want the drift check to actually run should add this secret in **Settings → Secrets and variables → Actions**.
 
 ## What makes a good PR
 

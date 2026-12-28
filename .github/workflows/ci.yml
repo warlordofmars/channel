@@ -14,6 +14,38 @@ concurrency:
 permissions:
   contents: read
 
+# ── Package-install hardening (#441) ──────────────────────────────────────────
+#
+# npm — every install is `npm ci --ignore-scripts`: versions come from the
+# committed package-lock.json, and no dependency lifecycle script runs on the
+# runner. Globally-installed CLIs are pinned to an exact version. See the note
+# on "Install desktop deps" for why skipping lifecycle scripts is safe for the
+# Electron toolchain, which is the usual place --ignore-scripts bites.
+#
+# uv — UV_LOCKED below makes every uv invocation in this workflow assert the
+# committed uv.lock, and each `uv run` additionally passes `--no-sync
+# --no-build` so it can only execute, never install.
+#
+# `--no-build` deliberately does NOT appear on the `uv sync` install steps.
+# Those install this repo's own `channel` package from source (editable, with
+# its version derived from git by hatch-vcs), and uv refuses that combination:
+#
+#   error: Distribution `channel @ editable+.` can't be installed because it
+#          is marked as `--no-build` but has no binary distribution
+#
+# uv has no flag that exempts the first-party project from `--no-build`
+# (`--no-build-package` adds packages to the restriction rather than exempting
+# them), and the failure is identical for `uv sync`, `uv run` and
+# `uv pip install --editable .`. The part of that guarantee that actually
+# carries supply-chain risk — third-party packages — is asserted instead by
+# the "Assert dependencies install from wheels only" step in the `audit` job.
+env:
+  # Equivalent to passing `--locked` to every uv command in this workflow. Set
+  # here rather than only per-command so a newly added step cannot forget it,
+  # and because the `uv sync` steps cannot carry the flag inline without also
+  # re-raising the unavoidable `--no-build` finding described above.
+  UV_LOCKED: "1"
+
 # ── CI jobs (run on every push and PR) ────────────────────────────────────────
 
 jobs:
@@ -21,26 +53,28 @@ jobs:
     name: Lint & Type Check
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --all-extras
 
       - name: Ruff lint
-        run: uv run ruff check src tests
+        run: uv run --locked --no-sync --no-build ruff check src tests
 
       - name: Ruff format check
-        run: uv run ruff format --check src tests
+        run: uv run --locked --no-sync --no-build ruff format --check src tests
 
       - name: mypy
-        run: uv run mypy src/starter
+        run: uv run --locked --no-sync --no-build mypy src/channel
 
       - name: Copyright headers
-        run: uv run python scripts/check_copyright.py
+        run: uv run --locked --no-sync --no-build python scripts/check_copyright.py
 
 
   audit:
@@ -50,33 +84,96 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
-          cache-dependency-path: ui/package.json
+          # Both lockfiles, because this job audits both npm projects. Listing
+          # only `ui/` here would key the cache off a lockfile whose changes
+          # say nothing about the desktop tree being audited below.
+          cache-dependency-path: |
+            ui/package-lock.json
+            desktop/package-lock.json
+
+      # Supply-chain tripwire for the `--no-build` gap described at the top of
+      # this file. Every dependency in uv.lock resolves to a wheel today, so no
+      # third-party build backend executes anywhere in this workflow. This step
+      # asserts that stays true: it plans a dependency-only install under
+      # `--no-build` and fails the moment a dependency stops shipping a wheel —
+      # which is the moment its build backend would start running on a runner.
+      # `--dry-run` neither creates nor mutates a virtualenv, so this has to
+      # run BEFORE the real install below to be meaningful.
+      - name: Assert dependencies install from wheels only
+        run: uv sync --locked --all-extras --group infra --no-build --no-install-project --dry-run
 
       - name: Install Python dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --all-extras
 
       - name: Install Node dependencies
         working-directory: ui
-        run: npm install
+        run: npm ci --ignore-scripts
+
+      - name: Install desktop Node dependencies
+        working-directory: desktop
+        # `--ignore-scripts` also skips electron's postinstall, so this never
+        # downloads the ~150 MB Electron binary — the audit only needs the
+        # dependency tree.
+        run: npm ci --ignore-scripts
 
       - name: pip-audit
-        # CVE-2026-3219 affects pip 26.0.1 itself (no fix available yet)
-        run: uv run pip-audit --skip-editable --ignore-vuln CVE-2026-3219
+        # CVE-2026-3219 / CVE-2026-6357 / PYSEC-2026-196 all affect the pip
+        # bundled with the venv itself, not anything in our pyproject.toml.
+        # pip is build-time only — the deployed Lambda runtime has no pip.
+        #
+        # PYSEC-2026-1325 (= CVE-2024-23342, GHSA-wj6h-64fc-37mp) is the
+        # Minerva timing attack on P-256 ECDSA *signing* in python-ecdsa,
+        # a python-jose transitive dep. No fixed release exists — upstream
+        # declares side-channel attacks out of scope with no planned fix.
+        # Channel signs mgmt JWTs with HS256 (HMAC), never ECDSA, so the
+        # vulnerable signing/keygen paths are unused at runtime; signature
+        # verification is unaffected per the advisory.
+        #
+        # PYSEC-2026-4298 (= CVE-2026-85394, GHSA-3qf3-8w2g-rqmx) is an
+        # HS256/public-key confusion in python-jose: it needs a decode call
+        # that leaves `algorithms` unrestricted while verifying with a public
+        # key. No fixed release exists. Every decode in src/channel pins
+        # exactly one algorithm (HS256 with our own secret, or RS256 for
+        # Google's ID tokens), so a forged HS256 token is rejected before key
+        # handling. Re-check if a decode call ever allows more than one
+        # algorithm; drop both this and the ecdsa ignore if python-jose is
+        # replaced.
+        run: uv run --locked --no-sync --no-build pip-audit --skip-editable --ignore-vuln CVE-2026-3219 --ignore-vuln CVE-2026-6357 --ignore-vuln PYSEC-2026-196 --ignore-vuln PYSEC-2026-1325 --ignore-vuln PYSEC-2026-4298
 
       - name: npm audit
         working-directory: ui
+        run: npm audit --audit-level=high
+
+      - name: npm audit (desktop)
+        working-directory: desktop
+        # `desktop/` is a second npm project with its own lockfile. Until #568
+        # this job audited `ui/` only, so five HIGH advisories accumulated here
+        # unreported and were found by hand rather than by a gate. Blocking
+        # (not warn-only) and identical to the `ui/` step above: a non-blocking
+        # audit is the same class of advisory-shaped non-check that let them
+        # accumulate in the first place.
+        #
+        # Why this is not redundant with Trivy, which does scan this lockfile:
+        # Trivy's npm scanner skips dev dependencies unless `--include-dev-deps`
+        # is set, and in `desktop/` everything except `electron-updater` (and
+        # its transitive `js-yaml`) is a devDependency. That is exactly why
+        # Trivy reported 1 finding here where npm audit reported 6 — it is a
+        # scope difference, not a database difference, and it means Trivy alone
+        # cannot see the build/test toolchain that produces the signed app.
         run: npm audit --audit-level=high
 
       - name: Trivy — dependency scan (table, for log visibility)
@@ -113,7 +210,7 @@ jobs:
           category: trivy-deps
 
       - name: Gitleaks — secret scan
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -121,26 +218,31 @@ jobs:
     name: Unit Tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
-        run: uv sync --all-extras
+        # ``--group infra`` pulls aws-cdk-lib/constructs/cdk-nag so the
+        # CDK-template assertion tests in tests/unit/test_channel_stack.py
+        # can synth ChannelStack without ImportError.
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
+        run: uv sync --all-extras --group infra
 
       - name: Run unit tests with coverage
-        run: uv run pytest tests/unit -v --cov=src/starter --cov-report=xml:coverage-unit.xml
+        run: uv run --locked --no-sync --no-build pytest tests/unit -v --cov=src/channel --cov-report=xml:coverage-unit.xml
 
       - name: Write coverage summary
         if: always()
         run: |
           echo "## Unit Test Coverage" >> $GITHUB_STEP_SUMMARY
-          uv run coverage report --format=markdown >> $GITHUB_STEP_SUMMARY
+          uv run --locked --no-sync --no-build coverage report --format=markdown >> $GITHUB_STEP_SUMMARY
 
       - name: Upload unit coverage artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-unit
           path: coverage-unit.xml
@@ -154,14 +256,19 @@ jobs:
         ports:
           - 8000:8000
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
-        run: uv sync --all-extras
+        # See note in unit-tests job — ``--group infra`` is needed for
+        # the CDK-template assertion test that runs in this combined
+        # unit + integration run.
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
+        run: uv sync --all-extras --group infra
 
       - name: Run combined unit + integration tests with coverage
         env:
@@ -169,18 +276,21 @@ jobs:
           AWS_ACCESS_KEY_ID: local
           AWS_SECRET_ACCESS_KEY: local
           AWS_DEFAULT_REGION: us-east-1
-          STARTER_JWT_SECRET: test-secret
-          STARTER_TABLE_NAME: starter-integration
-        run: uv run pytest tests/unit tests/integration -v --cov=src/starter --cov-report=xml:coverage-combined.xml --cov-fail-under=100
+          CHANNEL_JWT_SECRET: test-secret
+          # CHANNEL_TABLE_NAME is deliberately NOT set: tests/integration/
+          # conftest.py assigns a per-session table name and would override
+          # anything set here, so a value would read as authoritative while
+          # having no effect (#466).
+        run: uv run --locked --no-sync --no-build pytest tests/unit tests/integration -v --cov=src/channel --cov-report=xml:coverage-combined.xml --cov-fail-under=100
 
       - name: Write coverage summary
         if: always()
         run: |
           echo "## Combined Test Coverage" >> $GITHUB_STEP_SUMMARY
-          uv run coverage report --format=markdown >> $GITHUB_STEP_SUMMARY
+          uv run --locked --no-sync --no-build coverage report --format=markdown >> $GITHUB_STEP_SUMMARY
 
       - name: Upload combined coverage artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-combined
           path: coverage-combined.xml
@@ -192,25 +302,24 @@ jobs:
     permissions:
       contents: read
       pull-requests: write
-      security-events: write
       statuses: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0  # SonarCloud needs full history for blame/new-code detection
+          fetch-depth: 0  # Codecov resolves the commit from git history
 
       - name: Download unit coverage
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-unit
 
       - name: Download combined coverage
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-combined
 
       - name: Download JS coverage
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-js
 
@@ -309,36 +418,9 @@ jobs:
               });
             }
 
-      - name: SonarCloud Scan
-        uses: SonarSource/sonarqube-scan-action@299e4b793aaa83bf2aba7c9c14bedbb485688ec4 # v7.1.0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        with:
-          # SonarCloud free plan only supports one main branch (development).
-          # Quality gate status API returns 'not found' for main, so skip the
-          # wait on main-branch pushes; keep it enforced on development + PRs.
-          args: ${{ github.ref == 'refs/heads/main' && '-Dsonar.qualitygate.wait=false' || '' }}
-
-      - name: Fetch SonarCloud issues as SARIF
-        if: always()
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        run: |
-          curl -s -u "$SONAR_TOKEN:" \
-            "https://sonarcloud.io/api/issues/search?projectKeys=warlordofmars_agentcore-starter&resolved=false&types=VULNERABILITY,SECURITY_HOTSPOT&ps=500" \
-            -o sonar-issues.json
-          python3 scripts/sonar_to_sarif.py sonar-issues.json sonar.sarif
-
-      - name: Upload SonarCloud results to GitHub Security
-        if: always()
-        uses: github/codeql-action/upload-sarif@f94817b9f0deeb3871261446912ae8f854d1b675 # codeql-bundle-v2.25.1
-        with:
-          sarif_file: sonar.sarif
-          category: sonarcloud
-
       - name: Upload to Codecov
-        uses: codecov/codecov-action@57e3a136b779b570ffcdbf80b3bdc90e7fab3de2 # v6.0.0
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage-unit.xml,coverage-combined.xml,lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -351,16 +433,16 @@ jobs:
       run:
         working-directory: ui
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
-          cache-dependency-path: ui/package.json
+          cache-dependency-path: ui/package-lock.json
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci --ignore-scripts
 
       - name: Run vitest with coverage
         run: npm run test:coverage -- --reporter=verbose
@@ -370,7 +452,7 @@ jobs:
 
       - name: Build docs site
         working-directory: docs-site
-        run: npm install && npm run build
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Write JS coverage summary
         if: always()
@@ -411,10 +493,223 @@ jobs:
           EOF
 
       - name: Upload JS coverage artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-js
           path: ui/coverage/lcov.info
+
+  # The version a release from this commit would carry. Computed before the
+  # `release` job tags anything, so the desktop builds can embed it. Runs on
+  # every event so a break shows up on a PR rather than mid-release.
+  next-version:
+    name: Resolve next version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # version inference reads tags and full history
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "latest"
+
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Infer version
+        id: version
+        run: |
+          VERSION=$(uv run --locked --no-sync --no-build inv version)
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Unexpected version: '$VERSION'"; exit 1; }
+          echo "Next version: $VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: "Desktop build (${{ matrix.os }})"
+    needs: [frontend, next-version]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: --mac
+            binary: desktop/release/mac-universal/Channel.app/Contents/MacOS/Channel
+          - os: windows-latest
+            target: --win
+            binary: desktop/release/win-unpacked/Channel.exe
+          - os: ubuntu-latest
+            target: --linux
+            binary: desktop/release/linux-unpacked/channel
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Resolve per-branch desktop build settings
+        id: api-base
+        shell: bash
+        run: |
+          # main → prod identity, anything else (development, PRs) → dev
+          # identity. We separate the two by both name AND macOS bundle
+          # ID so a tester can install both side-by-side without one
+          # replacing the other.
+          BASE_VERSION=$(node -p "require('./desktop/package.json').version")
+          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+            echo "url=https://channel.warlordofmars.net" >> "$GITHUB_OUTPUT"
+            echo "product_name=Channel" >> "$GITHUB_OUTPUT"
+            echo "app_id=net.warlordofmars.channel.desktop" >> "$GITHUB_OUTPUT"
+            # Not $BASE_VERSION: package.json already says 0.0.0, and
+            # `npm version` exits 1 when asked for the current version.
+            echo "version=${{ needs.next-version.outputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "url=https://channel-dev.warlordofmars.net" >> "$GITHUB_OUTPUT"
+            echo "product_name=Channel - Dev" >> "$GITHUB_OUTPUT"
+            echo "app_id=net.warlordofmars.channel.desktop.dev" >> "$GITHUB_OUTPUT"
+            # Dev version is monotonic via GH run number plus the short
+            # SHA so two CI runs on the same branch tip still differ.
+            # Format matches npm/semver pre-release: $BASE-dev.$N-$SHA
+            SHA=$(git rev-parse --short=7 HEAD)
+            echo "version=${BASE_VERSION}-dev.${{ github.run_number }}-${SHA}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install ui deps + build SPA
+        shell: bash
+        run: |
+          cd ui
+          npm ci --ignore-scripts
+          VITE_API_BASE=${{ steps.api-base.outputs.url }} npm run build
+
+      - name: Install desktop deps
+        shell: bash
+        # --ignore-scripts is safe for the Electron toolchain, which is the
+        # usual place it bites. `electron` 42 declares no lifecycle scripts
+        # at all — its `index.js` downloads the dev binary lazily on first
+        # `require`, and the packaging step below doesn't use that binary
+        # anyway (electron-builder fetches its own per-platform dist).
+        # `esbuild` finds its native binary through its optional
+        # `@esbuild/<platform>` dependency, and the only other install-script
+        # package in the tree, `fsevents`, is macOS-only, optional, and ships
+        # a prebuilt binding. Verified end to end locally: install →
+        # test:coverage → build:main → build:renderer → electron-builder.
+        run: |
+          cd desktop
+          npm ci --ignore-scripts
+
+      - name: Desktop unit tests + 100% coverage gate
+        shell: bash
+        run: |
+          cd desktop
+          npm run test:coverage
+
+      - name: Build packaged app
+        shell: bash
+        env:
+          # electron-builder expands `publish.url: "${env.UPDATES_FEED_URL}"`
+          # at config-parse time even when --publish=never is set; without
+          # a value the matrix build errors. The real signed+published flow
+          # in `publish-desktop-mac` overrides this env to the channel URL.
+          UPDATES_FEED_URL: https://example.invalid
+          # Baked into the main process bundle by scripts/build-main.js.
+          CHANNEL_API_BASE: ${{ steps.api-base.outputs.url }}
+        run: |
+          cd desktop
+          # Bake the resolved version into package.json before electron-builder
+          # reads it. Defaults stay at 0.0.0 in git; CI populates a real value
+          # (semver tag on main, $BASE-dev.$RUN-$SHA on other branches).
+          npm version --no-git-tag-version "${{ steps.api-base.outputs.version }}"
+          npm run build:main
+          npm run build:renderer
+          # --config.mac.hardenedRuntime=false: see sub-project B PR #81 — the
+          # matrix builds are unsigned and macOS 15 (Sequoia) refuses to load
+          # an ad-hoc outer + Electron-signed inner with strict Team ID checks
+          # when hardenedRuntime is on. Override to false for the matrix only.
+          #
+          # --config.productName + --config.appId give the dev variant a
+          # distinct dock name ("Channel - Dev") and bundle ID so a tester
+          # can have both prod and dev installed at the same time.
+          npx electron-builder ${{ matrix.target }} --publish=never \
+            --config.mac.hardenedRuntime=false \
+            --config.mac.gatekeeperAssess=false \
+            --config.productName="${{ steps.api-base.outputs.product_name }}" \
+            --config.appId="${{ steps.api-base.outputs.app_id }}"
+
+      - name: Smoke test (Linux uses xvfb)
+        shell: bash
+        run: |
+          # The matrix.binary paths assume productName="Channel". When the
+          # build runs on dev/PR branches, productName becomes "Channel - Dev"
+          # and the .app folder + Windows .exe name change. Linux stays at
+          # `channel` via linux.executableName in electron-builder.yml.
+          PRODUCT="${{ steps.api-base.outputs.product_name }}"
+          case "${{ matrix.os }}" in
+            macos-15)        BIN="desktop/release/mac-universal/$PRODUCT.app/Contents/MacOS/$PRODUCT" ;;
+            windows-latest)  BIN="desktop/release/win-unpacked/$PRODUCT.exe" ;;
+            ubuntu-latest)   BIN="desktop/release/linux-unpacked/channel" ;;
+          esac
+          if [[ "${{ matrix.os }}" == "ubuntu-latest" ]]; then
+            sudo apt-get update && sudo apt-get install -y xvfb
+            xvfb-run -a env CHANNEL_DESKTOP_BIN="$PWD/$BIN" node desktop/test/smoke.js
+          else
+            CHANNEL_DESKTOP_BIN="$PWD/$BIN" node desktop/test/smoke.js
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: channel-desktop-${{ matrix.os }}
+          path: desktop/release/
+          retention-days: 30
+
+  publish-dev-artifacts:
+    name: Publish dev download artifacts
+    needs: [desktop]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/development'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ci-artifacts
+
+      - name: Collect platform artifacts (electron-builder already emits canonical names)
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # electron-builder.yml sets artifactName per platform so the build
+          # outputs are already in the stable-URL form. Just move them into
+          # a single dist/ directory for gh release create. Universal mac
+          # build → one Channel-mac.dmg; arm64+x64 split is gone.
+          mv "ci-artifacts/channel-desktop-macos-15/Channel-mac.dmg"             dist/Channel-mac.dmg
+          mv "ci-artifacts/channel-desktop-windows-latest/Channel-Setup.exe"     dist/Channel-Setup.exe
+          mv "ci-artifacts/channel-desktop-ubuntu-latest/Channel-linux.AppImage" dist/Channel-linux.AppImage
+          mv "ci-artifacts/channel-desktop-ubuntu-latest/Channel-linux.deb"      dist/Channel-linux.deb
+          mv "ci-artifacts/channel-desktop-ubuntu-latest/Channel-linux.rpm"      dist/Channel-linux.rpm
+          ls -la dist/
+
+      - name: Force-update `dev` pre-release with new artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Remove the existing dev release + tag so we can recreate them
+          # against the current commit. --cleanup-tag drops the git tag too.
+          gh release delete dev --yes --cleanup-tag 2>/dev/null || true
+          gh release create dev dist/* \
+            --prerelease \
+            --target development \
+            --title "Channel dev preview (auto-updated)" \
+            --notes "Unsigned development builds, force-updated on every push to \`development\`. Expect OS-level warnings (macOS Gatekeeper / Windows SmartScreen). Linux AppImage needs \`chmod +x\` after download. **No auto-update.** Re-download for the latest dev build."
 
   infra-synth:
     name: Infra Synth
@@ -423,29 +718,31 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install CDK
-        run: npm install -g aws-cdk
+        run: npm install -g --ignore-scripts aws-cdk@2.1134.0
 
       - name: Install Python dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --group dev --group infra
 
       - name: Synth prod stack
         working-directory: infra
-        run: cdk synth AgentCoreStarterStack --no-staging -c env=prod -c hosted_zone_id=${{ vars.HOSTED_ZONE_ID }}
+        run: cdk synth ChannelStack --no-staging -c env=prod -c hosted_zone_id=${{ vars.HOSTED_ZONE_ID }}
 
       - name: Synth dev stack
         working-directory: infra
-        run: cdk synth AgentCoreStarterStack-dev --no-staging -c env=dev -c hosted_zone_id=${{ vars.HOSTED_ZONE_ID }}
+        run: cdk synth ChannelStack-dev --no-staging -c env=dev -c hosted_zone_id=${{ vars.HOSTED_ZONE_ID }}
 
       - name: Trivy — IaC scan (table, for log visibility)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -477,9 +774,241 @@ jobs:
           sarif_file: trivy-iac.sarif
           category: trivy-iac
 
+# ── Publish signed mac auto-update artefacts (push to main|development only) ──
+
+  publish-desktop-mac:
+    name: Publish desktop (macOS)
+    # `release` owns the version on main and is skipped on development, so
+    # `!cancelled()` is needed to keep that skip from skipping this job too.
+    needs: [desktop, release]
+    if: >-
+      !cancelled() &&
+      github.event_name == 'push' &&
+      needs.desktop.result == 'success' &&
+      (github.ref == 'refs/heads/development' ||
+       (github.ref == 'refs/heads/main' && needs.release.result == 'success'))
+    runs-on: macos-15
+    # GitHub environment picks up the right AWS_*_DEPLOY_ROLE_ARN secret
+    # per branch (development pushes use the development env's secret,
+    # main pushes use production's).
+    environment: ${{ github.ref == 'refs/heads/main' && 'production' || 'development' }}
+    permissions:
+      id-token: write
+      contents: write   # for `gh release upload` on the main branch path
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ github.ref == 'refs/heads/main' && secrets.AWS_DEPLOY_ROLE_ARN || secrets.AWS_DEV_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Resolve channel + env
+        id: env
+        run: |
+          if [[ "${{ github.ref }}" == "refs/heads/main" ]]; then
+            echo "channel=latest" >> "$GITHUB_OUTPUT"
+            echo "cdk_env=prod"   >> "$GITHUB_OUTPUT"
+            echo "domain=channel.warlordofmars.net" >> "$GITHUB_OUTPUT"
+            echo "product_name=Channel" >> "$GITHUB_OUTPUT"
+            echo "app_id=net.warlordofmars.channel.desktop" >> "$GITHUB_OUTPUT"
+          else
+            echo "channel=dev"    >> "$GITHUB_OUTPUT"
+            echo "cdk_env=dev"    >> "$GITHUB_OUTPUT"
+            echo "domain=channel-dev.warlordofmars.net" >> "$GITHUB_OUTPUT"
+            echo "product_name=Channel - Dev" >> "$GITHUB_OUTPUT"
+            echo "app_id=net.warlordofmars.channel.desktop.dev" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read CDK outputs
+        id: cdk
+        run: |
+          CDK_ENV="${{ steps.env.outputs.cdk_env }}"
+          STACK="ChannelStack$([[ "$CDK_ENV" == "dev" ]] && echo "-dev")"
+          BUCKET=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='UpdatesBucketName'].OutputValue" --output text)
+          DIST=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='UpdatesDistributionId'].OutputValue" --output text)
+          echo "bucket=$BUCKET" >> "$GITHUB_OUTPUT"
+          echo "distribution=$DIST" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve version
+        id: version
+        working-directory: desktop
+        run: |
+          CHANNEL="${{ steps.env.outputs.channel }}"
+          if [[ "$CHANNEL" == "dev" ]]; then
+            BASE=$(node -p "require('./package.json').version")
+            VERSION="${BASE}-dev.${{ github.run_number }}"
+          else
+            # Same version the `release` job tagged. package.json stays at
+            # 0.0.0, and no v0.0.0 release ever exists to upload to.
+            VERSION="${{ needs.release.outputs.version }}"
+          fi
+          npm version --no-git-tag-version "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Import Apple signing cert
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN=channel-signing.keychain-db
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 16)
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          echo "$APPLE_CERT_P12_BASE64" | base64 -d > /tmp/cert.p12
+          security import /tmp/cert.p12 -k "$KEYCHAIN" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          rm -f /tmp/cert.p12
+
+      - name: Install ui deps + build SPA
+        shell: bash
+        run: |
+          cd ui
+          npm ci --ignore-scripts
+          VITE_API_BASE=https://${{ steps.env.outputs.domain }} npm run build
+
+      - name: Install desktop deps
+        working-directory: desktop
+        run: npm ci --ignore-scripts
+
+      - name: Build + sign + notarise
+        working-directory: desktop
+        env:
+          UPDATES_FEED_URL: https://${{ steps.env.outputs.domain }}/updates/${{ steps.env.outputs.channel }}
+          # Baked into the main-process bundle so the packaged app connects
+          # to the channel-specific API (channel.warlordofmars.net for main,
+          # channel-dev.warlordofmars.net for development).
+          CHANNEL_API_BASE: https://${{ steps.env.outputs.domain }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          npm run build:main
+          npm run build:renderer
+          # productName + appId per branch so the dev signed build installs
+          # under "Channel - Dev" alongside the prod "Channel" without
+          # collision. artifactName overrides in electron-builder.yml keep
+          # the .dmg filename as the stable "Channel-mac.dmg" regardless.
+          npx electron-builder --mac --publish=never \
+            --config.productName="${{ steps.env.outputs.product_name }}" \
+            --config.appId="${{ steps.env.outputs.app_id }}"
+
+      - name: Generate latest-mac.yml (electron-updater manifest)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          # `electron-builder --publish=never` skips the entire publish
+          # phase, INCLUDING latest-mac.yml generation. We compute the
+          # manifest ourselves from the .zip electron-builder produced
+          # — same format `electron-updater` expects (version + file
+          # entry with base64 SHA-512 + size + releaseDate).
+          cd desktop/release
+          # Filename is deterministic from electron-builder.yml's mac.zip
+          # artifactName template: `Channel-${version}-${os}.${ext}`.
+          # Compute it from VERSION rather than globbing — globbing fails
+          # silently under `set -e` if no match (ls exits non-zero, step
+          # aborts before any error message we'd write).
+          ZIP="Channel-${VERSION}-mac.zip"
+          if [[ ! -f "$ZIP" ]]; then
+            echo "::error::expected $ZIP in desktop/release/ but found:"
+            ls -la
+            exit 1
+          fi
+          SHA=$(openssl dgst -sha512 -binary "$ZIP" | openssl base64 -A)
+          SIZE=$(stat -f %z "$ZIP" 2>/dev/null || stat -c %s "$ZIP")
+          RELEASE_DATE=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
+          cat > latest-mac.yml <<EOF
+          version: ${VERSION}
+          files:
+            - url: ${ZIP}
+              sha512: ${SHA}
+              size: ${SIZE}
+          path: ${ZIP}
+          sha512: ${SHA}
+          releaseDate: '${RELEASE_DATE}'
+          EOF
+          echo "Generated latest-mac.yml:"
+          cat latest-mac.yml
+
+      - name: Upload versioned auto-update bundles to S3 (tagged for lifecycle)
+        env:
+          BUCKET: ${{ steps.cdk.outputs.bucket }}
+          CHANNEL: ${{ steps.env.outputs.channel }}
+        run: |
+          # `aws s3 cp` (high-level wrapper) doesn't accept --tagging either
+          # — only `aws s3api put-object` does. PR #214 mistakenly assumed
+          # `cp` supported it; this corrects with a two-step pattern:
+          # upload via `cp`, then tag via `s3api put-object-tagging`. The
+          # lifecycle rule in infra/stacks/channel_stack.py expires objects
+          # tagged channel-asset-type=versioned-zip after 30 days.
+          shopt -s nullglob
+          for f in desktop/release/*.zip desktop/release/*.blockmap; do
+            KEY="updates/${CHANNEL}/$(basename "$f")"
+            aws s3 cp "$f" "s3://${BUCKET}/${KEY}"
+            aws s3api put-object-tagging \
+              --bucket "$BUCKET" \
+              --key "$KEY" \
+              --tagging 'TagSet=[{Key=channel-asset-type,Value=versioned-zip}]'
+          done
+
+      - name: Sync stable artefacts (dmg + manifest) to S3 (untagged)
+        run: |
+          aws s3 cp desktop/release/Channel-mac.dmg \
+            s3://${{ steps.cdk.outputs.bucket }}/updates/${{ steps.env.outputs.channel }}/Channel-mac.dmg \
+            --cache-control "public, max-age=300"
+          aws s3 cp desktop/release/latest-mac.yml \
+            s3://${{ steps.cdk.outputs.bucket }}/updates/${{ steps.env.outputs.channel }}/latest-mac.yml \
+            --cache-control "public, max-age=60"
+
+      - name: Invalidate CloudFront for the manifest + stable dmg
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ steps.cdk.outputs.distribution }} \
+            --paths "/updates/${{ steps.env.outputs.channel }}/latest-mac.yml" \
+                    "/updates/${{ steps.env.outputs.channel }}/Channel-mac.dmg"
+
+      # This job builds macOS only; the other installers come from the matrix.
+      - name: Download Windows installers (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: channel-desktop-windows-latest
+          path: ci-artifacts/windows
+
+      - name: Download Linux installers (main only)
+        if: github.ref == 'refs/heads/main'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: channel-desktop-ubuntu-latest
+          path: ci-artifacts/linux
+
+      - name: Upload installers to GitHub release (main only)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          gh release upload "v$VERSION" \
+            desktop/release/Channel-mac.dmg \
+            ci-artifacts/windows/Channel-Setup.exe \
+            ci-artifacts/linux/Channel-linux.deb \
+            ci-artifacts/linux/Channel-linux.rpm \
+            ci-artifacts/linux/Channel-linux.AppImage \
+            --clobber
+
   notify-pipeline-failure:
     name: Notify Slack — CI Failure
-    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, infra-synth]
+    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, desktop, infra-synth, publish-desktop-mac]
     if: >-
       always() &&
       contains(needs.*.result, 'failure') &&
@@ -491,7 +1020,7 @@ jobs:
     steps:
       - name: Notify Slack
         if: env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -508,7 +1037,7 @@ jobs:
 
   deploy-dev:
     name: Deploy (dev)
-    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, infra-synth]
+    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, desktop, infra-synth]
     if: github.event_name == 'push' && github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
     environment: development
@@ -518,62 +1047,80 @@ jobs:
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     outputs:
-      
+
       api_url: ${{ steps.urls.outputs.api_url }}
       ui_url: ${{ steps.urls.outputs.ui_url }}
+      public_url: ${{ steps.urls.outputs.public_url }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
-          cache-dependency-path: ui/package.json
+          cache-dependency-path: ui/package-lock.json
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_DEV_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Install CDK
-        run: npm install -g aws-cdk
+        run: npm install -g --ignore-scripts aws-cdk@2.1134.0
 
       - name: Install Python dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --group dev --group infra
 
       - name: Build React UI
         working-directory: ui
         env:
           VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
-        run: npm install && npm run build
+          # Marketing Download page → /releases/download/dev/<asset> on
+          # the dev site (ADR-0010). ``inv deploy --env dev`` rebuilds
+          # the SPA and propagates the same value via tasks.py, but
+          # setting it here keeps the explicit build step's output
+          # consistent with the deployed bundle in case the deploy
+          # task ever drops the rebuild.
+          VITE_RELEASE_CHANNEL: dev
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Build docs site
         working-directory: docs-site
-        run: npm install && npm run build
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Deploy dev stack
         env:
           VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
-        run: uv run inv deploy --env dev
+          VITE_RELEASE_CHANNEL: dev
+        run: uv run --locked --no-sync --no-build inv deploy --env dev
 
       - name: Export stack URLs
         id: urls
         run: |
-          STACK=AgentCoreStarterStack-dev
+          STACK=ChannelStack-dev
           query() { aws cloudformation describe-stacks --stack-name $STACK --region us-east-1 \
             --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
           echo "api_url_direct=$(query ApiFunctionUrl)" >> "$GITHUB_OUTPUT"
           echo "api_url=$(query ApiFunctionUrl)"  >> "$GITHUB_OUTPUT"
           echo "ui_url=$(query UiUrl)"            >> "$GITHUB_OUTPUT"
+          # public_url is the CloudFront distribution URL — the same edge
+          # endpoint that serves the UI, which CloudFront also routes to
+          # the API origin under /api, /auth, /oauth, /.well-known, /health.
+          # Smoke tests hit this so they exercise the full edge path
+          # (CloudFront injects X-Origin-Verify, which the Lambda's
+          # _verify_origin_secret middleware requires — see #127).
+          echo "public_url=$(query UiUrl)"        >> "$GITHUB_OUTPUT"
 
       - name: Notify Slack — deploy success
         if: env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -588,7 +1135,7 @@ jobs:
 
       - name: Notify Slack — deploy failure
         if: failure() && env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -606,102 +1153,70 @@ jobs:
     needs: deploy-dev
     if: github.event_name == 'push' && github.ref == 'refs/heads/development'
     runs-on: ubuntu-latest
+    environment: development
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --all-extras
 
-      - name: Install Playwright
-        run: uv run playwright install chromium --with-deps
-
-      - name: Run auth + MCP e2e tests
+      # The six per-suite e2e test files (test_auth_e2e.py, test_mcp_e2e.py,
+      # test_admin_e2e.py, test_ui_e2e.py, test_docs_e2e.py,
+      # test_dashboard_e2e.py) were removed during the #47-era scaffolding
+      # strip-down. Until proper e2e suites are reauthored against the
+      # current API/UI surface (tracked separately), this job runs a
+      # single smoke check against the deployed dev API — green smoke
+      # proves the Lambda is up and reachable through CloudFront from
+      # the runner, validating the full edge → Lambda chain (see #127).
+      # Mirrors the e2e-prod "Smoke test prod API" precedent below.
+      - name: Smoke test dev API
         env:
-          STARTER_API_URL: ${{ needs.deploy-dev.outputs.api_url }}
-          STARTER_MCP_URL: ${{ needs.deploy-dev.outputs.mcp_url }}
-          STARTER_ADMIN_EMAIL: ${{ vars.STARTER_ADMIN_EMAIL }}
-        run: uv run pytest tests/e2e/test_auth_e2e.py tests/e2e/test_mcp_e2e.py -v
-
-      - name: Run admin metrics e2e tests
-        env:
-          STARTER_API_URL: ${{ needs.deploy-dev.outputs.api_url }}
-          STARTER_ADMIN_EMAIL: ${{ vars.STARTER_ADMIN_EMAIL }}
-        run: uv run pytest tests/e2e/test_admin_e2e.py -v
-
-      - name: Run UI e2e tests (Playwright)
-        env:
-          STARTER_API_URL: ${{ needs.deploy-dev.outputs.api_url }}
-          STARTER_UI_URL: ${{ needs.deploy-dev.outputs.ui_url }}
-        run: uv run pytest tests/e2e/test_ui_e2e.py -v
-
-      - name: Run docs e2e tests (Playwright)
-        env:
-          STARTER_UI_URL: ${{ needs.deploy-dev.outputs.ui_url }}
-        run: uv run pytest tests/e2e/test_docs_e2e.py -v
-
-      - name: Run Dashboard e2e tests (Playwright)
-        env:
-          STARTER_UI_URL: ${{ needs.deploy-dev.outputs.ui_url }}
-          STARTER_ADMIN_EMAIL: ${{ vars.STARTER_ADMIN_EMAIL }}
-        run: uv run pytest tests/e2e/test_dashboard_e2e.py -v
-
-      - name: Issue synthetic token via PKCE bypass
-        id: synth-token
-        env:
-          STARTER_API_URL: ${{ needs.deploy-dev.outputs.api_url }}
+          # Hit the CloudFront distribution, NOT the Lambda Function URL
+          # directly. CloudFront injects the X-Origin-Verify header that
+          # the Lambda's _verify_origin_secret middleware requires (see #127);
+          # bypassing CloudFront returns 403. CloudFront's /health behaviour
+          # forwards to the API origin, so /health is reachable through
+          # the edge. Hitting through CloudFront also validates the full
+          # edge path the way real traffic flows.
+          CHANNEL_PUBLIC_URL: ${{ needs.deploy-dev.outputs.public_url }}
         run: |
-          TOKEN=$(uv run python - <<'PYEOF'
-          import base64, hashlib, os, secrets
-          import httpx
-
-          api = os.environ["STARTER_API_URL"].rstrip("/")
-          verifier = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
-          challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
-
-          with httpx.Client(base_url=api, follow_redirects=False, timeout=30.0) as http:
-              reg = http.post("/oauth/register", json={
-                  "client_name": "Synthetic Traffic", "redirect_uris": ["http://localhost/cb"],
-              })
-              reg.raise_for_status()
-              client_id = reg.json()["client_id"]
-
-              auth = http.get("/oauth/authorize", params={
-                  "response_type": "code", "client_id": client_id,
-                  "redirect_uri": "http://localhost/cb",
-                  "code_challenge": challenge, "code_challenge_method": "S256",
-              })
-              location = auth.headers.get("location", "")
-              if "accounts.google.com" in location:
-                  raise RuntimeError("Google OAuth redirect — STARTER_BYPASS_GOOGLE_AUTH not enabled on dev")
-              code = location.split("code=")[1].split("&")[0]
-
-              token_resp = http.post("/oauth/token", data={
-                  "grant_type": "authorization_code", "code": code,
-                  "redirect_uri": "http://localhost/cb", "client_id": client_id,
-                  "code_verifier": verifier,
-              })
-              token_resp.raise_for_status()
-              print(token_resp.json()["access_token"], end="")
-          PYEOF
-          )
-          echo "token=$TOKEN" >> "$GITHUB_OUTPUT"
-
-      - name: Run synthetic traffic (dev)
-        env:
-          STARTER_API_URL: ${{ needs.deploy-dev.outputs.ui_url }}
-          STARTER_MCP_URL: ${{ needs.deploy-dev.outputs.ui_url }}
-          STARTER_BEARER_TOKEN: ${{ steps.synth-token.outputs.token }}
-        run: uv run python scripts/synthetic_traffic.py
+          # /health must return JSON with .status == 'ok' on a healthy
+          # Lambda. AWSLWA returns HTTP 200 even on init failure (the
+          # error response body is whatever the runtime emitted — often
+          # plaintext like 'Runtime.ImportModuleError: ...', sometimes
+          # JSON), so status-only smoke is structurally incapable of
+          # catching init failures. Do not unwind this assertion without
+          # filing a replacement defense — see #111.
+          # -sS surfaces curl-side errors (DNS/TLS/connectivity) instead
+          # of silently hiding them; --connect-timeout / --max-time
+          # prevent indefinite hangs.
+          RESPONSE=$(curl -sS --connect-timeout 5 --max-time 15 -w "\nHTTP_CODE:%{http_code}" "${CHANNEL_PUBLIC_URL%/}/health")
+          STATUS=$(printf '%s\n' "$RESPONSE" | tail -n 1 | sed 's/^HTTP_CODE://')
+          BODY=$(printf '%s\n' "$RESPONSE" | sed '$d')
+          echo "Health check status: $STATUS"
+          # Print the body inside a workflow-command group, with each line
+          # prefixed, so a malicious/malformed body cannot inject Actions
+          # workflow commands (lines starting with '::...' are interpreted
+          # by the runner otherwise). Use printf to avoid echo's
+          # implementation-defined handling of leading '-n'/'-e' tokens.
+          echo "::group::Health check body"
+          printf '%s\n' "$BODY" | sed 's/^/  /'
+          echo "::endgroup::"
+          [ "$STATUS" = "200" ] || (echo "Dev health check HTTP status not 200!" && exit 1)
+          HEALTH_STATUS=$(printf '%s\n' "$BODY" | jq -r '.status') || (echo "Dev health check body is not valid JSON!" && exit 1)
+          [ "$HEALTH_STATUS" = "ok" ] || (echo "Dev health check .status != 'ok' (got: $HEALTH_STATUS)" && exit 1)
 
       - name: Notify Slack — e2e failure
         if: failure() && env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -718,7 +1233,7 @@ jobs:
 
   release:
     name: Release
-    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, infra-synth]
+    needs: [lint-typecheck, audit, unit-tests, integration-tests, coverage, frontend, desktop, infra-synth]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
@@ -726,15 +1241,17 @@ jobs:
     outputs:
       version: ${{ steps.tag.outputs.version }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # needed for git describe to find the previous tag
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --group dev
 
       - name: Infer version and create release
@@ -742,13 +1259,53 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION=$(uv run inv version)
+          VERSION=$(uv run --locked --no-sync --no-build inv version)
+          TAG="v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "v$VERSION"
-          git push origin "v$VERSION"
-          gh release create "v$VERSION" --generate-notes --title "v$VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # Idempotency: if the tag already exists on origin, verify it
+          # points at the current HEAD commit. If the existing tag is on
+          # a DIFFERENT SHA (e.g. created by mistake or by a previous
+          # buggy run), halt — silently advancing past would publish a
+          # release that doesn't reflect the merged main commit.
+          HEAD_SHA=$(git rev-parse HEAD)
+          REMOTE_TAG_SHA=$(git ls-remote --tags origin "refs/tags/$TAG" | awk '{print $1}')
+          if [ -n "$REMOTE_TAG_SHA" ]; then
+            # ls-remote prints the tag-object SHA for annotated tags; resolve
+            # to the commit it points to via the ^{} peeled-ref form.
+            REMOTE_TAG_COMMIT=$(git ls-remote --tags origin "refs/tags/$TAG^{}" | awk '{print $1}')
+            REMOTE_COMMIT="${REMOTE_TAG_COMMIT:-$REMOTE_TAG_SHA}"
+            if [ "$REMOTE_COMMIT" != "$HEAD_SHA" ]; then
+              echo "::error::Tag $TAG exists on origin at $REMOTE_COMMIT, not HEAD ($HEAD_SHA). Halting — manual cleanup required."
+              exit 1
+            fi
+            echo "Tag $TAG already exists on origin at HEAD — skipping tag creation"
+          else
+            # Annotated tag so `git describe` and `git for-each-ref` show
+            # the release as a proper release point, not a lightweight ref.
+            git tag -a "$TAG" -m "Release $TAG"
+            git push origin "$TAG"
+          fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists — skipping release creation"
+            exit 0
+          fi
+
+          # Prefer the curated CHANGELOG section as the release body; fall
+          # back to auto-generated notes if no section exists yet (e.g. an
+          # automated release for a version that wasn't pre-curated).
+          uv run --locked --no-sync --no-build python scripts/extract_changelog.py "$VERSION" > release-notes.md
+          if [ -s release-notes.md ]; then
+            echo "Using curated CHANGELOG.md section as release body"
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md
+          else
+            echo "No CHANGELOG.md section for $VERSION — using --generate-notes"
+            gh release create "$TAG" --title "$TAG" --generate-notes
+          fi
 
   deploy-prod:
     name: Deploy (prod)
@@ -762,63 +1319,80 @@ jobs:
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     outputs:
-      
+
       api_url: ${{ steps.urls.outputs.api_url }}
       ui_url: ${{ steps.urls.outputs.ui_url }}
+      public_url: ${{ steps.urls.outputs.public_url }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "20"
+          node-version: "24"
           cache: "npm"
-          cache-dependency-path: ui/package.json
+          cache-dependency-path: ui/package-lock.json
 
       - name: Configure AWS credentials via OIDC
-        uses: aws-actions/configure-aws-credentials@ec61189d14ec14c8efccab744f656cffd0e33f37 # v6.1.0
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
 
       - name: Install CDK
-        run: npm install -g aws-cdk
+        run: npm install -g --ignore-scripts aws-cdk@2.1134.0
 
       - name: Install Python dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --group dev --group infra
 
       - name: Build React UI
         working-directory: ui
         env:
           VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
-        run: npm install && npm run build
+          # Marketing Download page → /releases/latest/download/<asset> on
+          # prod (ADR-0010 — the GitHub redirect that resolves to the most
+          # recent non-prerelease release at click time). ``latest`` is
+          # also the Download.jsx default when the var is unset, but
+          # making it explicit keeps the per-env split visible in CI.
+          VITE_RELEASE_CHANNEL: latest
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Build docs site
         working-directory: docs-site
-        run: npm install && npm run build
+        run: npm ci --ignore-scripts && npm run build
 
       - name: Deploy prod stack
         env:
           APP_VERSION: ${{ needs.release.outputs.version }}
           VITE_GA_MEASUREMENT_ID: ${{ secrets.VITE_GA_MEASUREMENT_ID }}
-        run: uv run inv deploy --env prod
+          VITE_RELEASE_CHANNEL: latest
+        run: uv run --locked --no-sync --no-build inv deploy --env prod
 
       - name: Export stack URLs
         id: urls
         run: |
-          STACK=AgentCoreStarterStack
+          STACK=ChannelStack
           query() { aws cloudformation describe-stacks --stack-name $STACK --region us-east-1 \
             --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue" --output text; }
           echo "api_url_direct=$(query ApiFunctionUrl)" >> "$GITHUB_OUTPUT"
           echo "api_url=$(query ApiFunctionUrl)"  >> "$GITHUB_OUTPUT"
           echo "ui_url=$(query UiUrl)"            >> "$GITHUB_OUTPUT"
+          # public_url is the CloudFront distribution URL — the same edge
+          # endpoint that serves the UI, which CloudFront also routes to
+          # the API origin under /api, /auth, /oauth, /.well-known, /health.
+          # Smoke tests hit this so they exercise the full edge path
+          # (CloudFront injects X-Origin-Verify, which the Lambda's
+          # _verify_origin_secret middleware requires — see #127).
+          echo "public_url=$(query UiUrl)"        >> "$GITHUB_OUTPUT"
 
       - name: Notify Slack — deploy success
         if: env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -833,7 +1407,7 @@ jobs:
 
       - name: Notify Slack — deploy failure
         if: failure() && env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -846,6 +1420,96 @@ jobs:
               }]
             }
 
+  # Prod alarms must be able to reach a human (#537). 24 CloudWatch alarms
+  # publish to the stack's SNS alarm topic; a topic with no CONFIRMED
+  # subscription makes every one of them decorative. The product decision
+  # (2026-08-08) enforces this for prod only — dev and jc are accepted as
+  # deliberately silent and never reach this job.
+  #
+  # This runs post-deploy, not at synth, because confirmation state does
+  # not exist in a CloudFormation template. An unconfirmed email
+  # subscription is a subscription *record* that delivers nothing, and SNS
+  # reports it only in live state (``SubscriptionArn`` reads the literal
+  # ``PendingConfirmation``). A synth-time assertion cannot see it, so it
+  # could only assert that a subscription was declared — passing in exactly
+  # the broken state the issue documents.
+  #
+  # Deliberately NOT in ``back-merge``'s ``needs``: a missing alarm
+  # subscription must turn the release red and page Slack, but stranding
+  # the main → development sync on a notification-config problem would add
+  # a branch-divergence problem on top of it.
+  verify-prod-alarm-subscription:
+    name: Verify prod alarm subscription
+    needs: deploy-prod
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
+        with:
+          version: "latest"
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Install Python dependencies
+        # The check lives in ``infra/stacks/channel_stack.py``, which
+        # imports aws_cdk at module scope — hence the infra group.
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
+        run: uv sync --group dev --group infra
+
+      - name: Require a confirmed subscription on the prod alarm topic
+        working-directory: infra
+        run: |
+          # Same discovery path as "Export stack URLs" in deploy-prod.
+          TOPIC_ARN=$(aws cloudformation describe-stacks --stack-name ChannelStack \
+            --region us-east-1 \
+            --query "Stacks[0].Outputs[?OutputKey=='AlarmTopicArn'].OutputValue" \
+            --output text)
+          # An empty result means the output is missing from the deployed
+          # stack, not that the topic has no subscribers. Fail loudly on
+          # the distinct cause rather than handing the checker an empty
+          # ARN and reporting a confusing SNS validation error.
+          if [ -z "$TOPIC_ARN" ] || [ "$TOPIC_ARN" = "None" ]; then
+            echo "::error::ChannelStack has no AlarmTopicArn output — cannot verify alarm delivery"
+            exit 1
+          fi
+          echo "Alarm topic: $TOPIC_ARN"
+          uv run --locked --no-sync --no-build python -m stacks.channel_stack \
+            --env prod --topic-arn "$TOPIC_ARN"
+
+      # `failure()` covers the whole job, not just the assertion — a missing
+      # AlarmTopicArn output, an AccessDenied on ListSubscriptionsByTopic or
+      # a dependency-install failure all land here. The message therefore
+      # names the job that failed and the most likely cause, and sends the
+      # responder to the run log for the actual one; asserting a single root
+      # cause would page somebody with a wrong diagnosis.
+      - name: Notify Slack — prod alarm delivery unverified
+        if: failure() && env.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {
+              "text": ":rotating_light: Prod alarm delivery is UNVERIFIED — the *Verify prod alarm subscription* job failed",
+              "attachments": [{
+                "color": "danger",
+                "text": "Until this passes, treat every prod CloudWatch alarm as possibly notifying nobody. Most likely cause: the alarm topic has no *confirmed* subscription (a record left at PendingConfirmation delivers nothing). It can also fail on a missing AlarmTopicArn stack output or an AWS permission error — read the run log for the actual cause. Runbook: docs-site/ops/alarms.md · Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              }]
+            }
+
   e2e-prod:
     name: E2E Tests (prod)
     needs: deploy-prod
@@ -854,28 +1518,59 @@ jobs:
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --all-extras
 
-      # All e2e tests require STARTER_BYPASS_GOOGLE_AUTH which is dev-only.
+      # All e2e tests require CHANNEL_BYPASS_GOOGLE_AUTH which is dev-only.
       # Run a lightweight smoke test instead — just verify the prod API is up.
       - name: Smoke test prod API
         env:
-          STARTER_API_URL: ${{ needs.deploy-prod.outputs.api_url }}
+          # Hit the CloudFront distribution, NOT the Lambda Function URL
+          # directly. CloudFront injects the X-Origin-Verify header that
+          # the Lambda's _verify_origin_secret middleware requires (see #127);
+          # bypassing CloudFront returns 403. CloudFront's /health behaviour
+          # forwards to the API origin, so /health is reachable through
+          # the edge. Hitting through CloudFront also validates the full
+          # edge path the way real traffic flows.
+          CHANNEL_PUBLIC_URL: ${{ needs.deploy-prod.outputs.public_url }}
         run: |
-          STATUS=$(curl -s -o /dev/null -w "%{http_code}" "$STARTER_API_URL/health")
+          # /health must return JSON with .status == 'ok' on a healthy
+          # Lambda. AWSLWA returns HTTP 200 even on init failure (the
+          # error response body is whatever the runtime emitted — often
+          # plaintext like 'Runtime.ImportModuleError: ...', sometimes
+          # JSON), so status-only smoke is structurally incapable of
+          # catching init failures. Do not unwind this assertion without
+          # filing a replacement defense — see #111.
+          # -sS surfaces curl-side errors (DNS/TLS/connectivity) instead
+          # of silently hiding them; --connect-timeout / --max-time
+          # prevent indefinite hangs.
+          RESPONSE=$(curl -sS --connect-timeout 5 --max-time 15 -w "\nHTTP_CODE:%{http_code}" "${CHANNEL_PUBLIC_URL%/}/health")
+          STATUS=$(printf '%s\n' "$RESPONSE" | tail -n 1 | sed 's/^HTTP_CODE://')
+          BODY=$(printf '%s\n' "$RESPONSE" | sed '$d')
           echo "Health check status: $STATUS"
-          [ "$STATUS" = "200" ] || (echo "Prod health check failed!" && exit 1)
+          # Print the body inside a workflow-command group, with each line
+          # prefixed, so a malicious/malformed body cannot inject Actions
+          # workflow commands (lines starting with '::...' are interpreted
+          # by the runner otherwise). Use printf to avoid echo's
+          # implementation-defined handling of leading '-n'/'-e' tokens.
+          echo "::group::Health check body"
+          printf '%s\n' "$BODY" | sed 's/^/  /'
+          echo "::endgroup::"
+          [ "$STATUS" = "200" ] || (echo "Prod health check HTTP status not 200!" && exit 1)
+          HEALTH_STATUS=$(printf '%s\n' "$BODY" | jq -r '.status') || (echo "Prod health check body is not valid JSON!" && exit 1)
+          [ "$HEALTH_STATUS" = "ok" ] || (echo "Prod health check .status != 'ok' (got: $HEALTH_STATUS)" && exit 1)
 
       - name: Notify Slack — e2e failure
         if: failure() && env.SLACK_WEBHOOK_URL != ''
-        uses: slackapi/slack-github-action@03ea5433c137af7c0495bc0cad1af10403fc800c # v3.0.2
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
@@ -896,17 +1591,83 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    env:
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - uses: astral-sh/setup-uv@07a047e608db84b3d8c06cd9a7c7dcc9c355c18e # v10.3.2
         with:
           version: "latest"
 
       - name: Install dependencies
+        # `--no-build` is not applicable here — see the package-install
+        # hardening note at the top of this file.
         run: uv sync --group dev
 
       - name: Create back-merge PR
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run inv back-merge
+        run: uv run --locked --no-sync --no-build inv back-merge
+
+      - name: Check back-merge PR for conflicts
+        id: conflict_check
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Find the open back-merge PR (head=main, base=development).
+          # GitHub computes mergeability asynchronously, so poll for up to
+          # ~60s before concluding it's truly DIRTY (conflict) — UNKNOWN
+          # often resolves to MERGEABLE within seconds of PR creation.
+          #
+          # `// empty` ensures jq prints an empty string (not the literal
+          # "null") when no PR matches — without it, `[ -z "$PR_NUMBER" ]`
+          # mis-treats "null" as a real PR number and the next `gh pr view "null"`
+          # call fails with a confusing error.
+          PR_NUMBER=$(gh pr list --base development --head main \
+            --state open --json number --jq '.[0].number // empty' || true)
+          if [ -z "$PR_NUMBER" ]; then
+            echo "No back-merge PR open — branches already in sync"
+            echo "status=in_sync" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Found back-merge PR #$PR_NUMBER — polling mergeable_state"
+          STATE=""
+          for _ in 1 2 3 4 5 6; do
+            STATE=$(gh pr view "$PR_NUMBER" --json mergeStateStatus \
+              --jq '.mergeStateStatus' || true)
+            echo "  mergeStateStatus=$STATE"
+            if [ "$STATE" != "UNKNOWN" ] && [ -n "$STATE" ]; then
+              break
+            fi
+            sleep 10
+          done
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "merge_state=$STATE" >> "$GITHUB_OUTPUT"
+          if [ "$STATE" = "DIRTY" ]; then
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "::error::Back-merge PR #$PR_NUMBER has conflicts — manual resolution required"
+            exit 1
+          fi
+          echo "status=ok" >> "$GITHUB_OUTPUT"
+
+      # Gated on `status == 'conflict'`, NOT generic `failure()`, so transient
+      # gh CLI / API errors (rate limits, 5xx) don't masquerade as conflict
+      # alerts. Pipeline failures from other causes are already surfaced by
+      # the top-level `notify-pipeline-failure` job — this Slack message is
+      # specifically the "I saw the PR sit in DIRTY state" alarm.
+      - name: Notify Slack — back-merge conflict
+        if: steps.conflict_check.outputs.status == 'conflict' && env.SLACK_WEBHOOK_URL != ''
+        uses: slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d # v4.0.0
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: |
+            {
+              "text": ":warning: Back-merge main → development has conflicts — manual resolution required",
+              "attachments": [{
+                "color": "warning",
+                "text": "PR #${{ steps.conflict_check.outputs.pr_number }} cannot auto-merge (mergeStateStatus=${{ steps.conflict_check.outputs.merge_state }}). Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+              }]
+            }

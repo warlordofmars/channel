@@ -1,0 +1,1990 @@
+/* ============================================================
+   CHANNEL — app layout & components
+   ============================================================ */
+
+[data-shape="sharp"] { --r-xs: 2px; --r-sm: 3px; --r-md: 4px; --r-lg: 6px; --r-xl: 10px; }
+
+/* ---------- desktop stage / wallpaper ---------- */
+/* `.stage` is the app's outermost layer — everything (`.win`, and through it
+   the sidebar, conversation and composer) is sized off it, so its height is
+   the whole app's height.
+
+   The two `height` declarations are a fallback pair, not a duplicate (#467).
+   An engine that doesn't know `dvh` drops the second declaration and keeps
+   `100vh`; an engine that does know it takes the second, since it comes
+   later. Without them the layer was sized *solely* by `inset: 0`, i.e. against
+   the layout viewport — and on iOS in standalone mode that box does not
+   reliably re-expand after the software keyboard is dismissed, leaving a dead
+   strip below the composer where the keyboard used to be. `dvh` resolves
+   against the dynamic viewport instead, which iOS recomputes on the
+   viewport-resize events it does fire.
+
+   `position: fixed; inset: 0` is deliberately kept. `top`/`left`/`right`
+   still pin the layer to the viewport; only `bottom` is dropped, because
+   `top` + `bottom` + `height` is over-constrained and CSS resolves that by
+   ignoring `bottom`. That is precisely the intent — height should come from
+   the dynamic viewport, position from the insets.
+
+   Desktop is unaffected. `dvh` is defined to equal `vh` wherever there is no
+   dynamically-retracting UA chrome (every desktop browser), and the global
+   `* { box-sizing: border-box }` in channel.css means this explicit height
+   sets the *border* box — the same box `inset: 0` was already producing — so
+   the 30px padding below stays inside it exactly as before rather than adding
+   to it. Width is deliberately left to `left`/`right`; `100vw` would include
+   the scrollbar gutter and *would* be a desktop regression.
+
+   NOTE: the fix itself can only be confirmed on a real installed iOS PWA —
+   it does not reproduce in a desktop browser or an emulated viewport. */
+.stage {
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 30px;
+  background: var(--wallpaper);
+  overflow: hidden;
+}
+.stage.full { padding: 0; background: var(--canvas); }
+
+.win {
+  width: 100%;
+  height: 100%;
+  max-width: 1340px;
+  background: var(--canvas);
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: var(--shadow-lg), 0 0 0 1px var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+.stage.full .win { max-width: none; border-radius: 0; box-shadow: none; }
+
+/* ---------- title chrome ---------- */
+.chrome {
+  height: 0; /* chrome is integrated into sidebar/main for desktop; web uses .webbar */
+}
+.webbar {
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-soft);
+  flex-shrink: 0;
+}
+.lights { display: flex; gap: 8px; align-items: center; }
+/* Scoped to `.lights .light` so the bare `.light` class doesn't collide
+   with `.hero-shot.light` (the light-theme hero variant in site.css) or
+   any other element that happens to carry a `light` class. */
+.lights .light { width: 12px; height: 12px; border-radius: 50%; }
+.urlbar {
+  flex: 1;
+  max-width: 520px;
+  margin: 0 auto;
+  height: 28px;
+  border-radius: var(--r-pill);
+  background: var(--canvas);
+  border: 1px solid var(--border-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+/* ---------- main split ---------- */
+.body { flex: 1; display: flex; min-height: 0; }
+
+/* ---------- sidebar ---------- */
+.sb {
+  width: 264px;
+  flex-shrink: 0;
+  background: var(--surface);
+  border-right: 1px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  transition: width .22s cubic-bezier(.4,0,.2,1), margin .22s cubic-bezier(.4,0,.2,1);
+}
+.sb.collapsed { width: 0; margin-left: -1px; overflow: hidden; }
+
+.sb-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px 6px;
+  -webkit-app-region: drag;
+}
+/* macOS Electron only: push the sidebar header right of the traffic
+   lights (positioned at x:14 y:14 by the Electron main process). 76px
+   clears the three-dot cluster (~70px wide) with a 6px gap before the
+   sidebar toggle button. The icons end up in the same row as the
+   traffic lights, vertically centred. Web SPA and Win/Linux Electron
+   keep the default 14px left padding. */
+html.is-electron-mac .sb-top {
+  padding: 8px 14px 6px 76px;
+}
+/* Children of the drag region inherit the drag behavior — explicitly
+   opt buttons + interactive controls out so they remain clickable. */
+.sb-top button,
+.sb-top input,
+.sb-top a { -webkit-app-region: no-drag; }
+.sb-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+
+.icon-btn {
+  width: 30px; height: 30px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--r-sm);
+  color: var(--ink-soft);
+  background: transparent;
+  border: none; cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.icon-btn:hover { background: var(--hover); color: var(--ink); }
+/* Pressed state for the thumbs-up / thumbs-down feedback buttons on
+   assistant messages (issue #146). Stays distinguishable from the
+   default + hover states so a recorded feedback signal is visible at
+   a glance. */
+.icon-btn.is-active { background: var(--sel); color: var(--accent); }
+.icon-btn.is-active:hover { background: var(--sel); color: var(--accent); }
+.icon-btn[disabled] { cursor: default; opacity: 0.6; }
+
+.tabs {
+  display: flex;
+  gap: 2px;
+  margin: 6px 12px 10px;
+  padding: 3px;
+  background: var(--canvas);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+}
+.tab {
+  flex: 1;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 30px;
+  border-radius: var(--r-sm);
+  font-size: 13px; font-weight: 600;
+  color: var(--ink-soft);
+  background: transparent; border: none; cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.tab:hover { color: var(--ink); }
+.tab.active { background: var(--raised); color: var(--ink); box-shadow: var(--shadow-sm); }
+
+.sb-scroll { flex: 1; overflow-y: auto; padding: 0 8px 8px; min-height: 0; }
+
+.nav-item {
+  display: flex; align-items: center; gap: 11px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  font-size: 13.5px; font-weight: 500;
+  color: var(--ink);
+  background: transparent; border: none; cursor: pointer;
+  text-align: left;
+  transition: background .12s;
+}
+.nav-item:hover { background: var(--hover); }
+.nav-item.active { background: var(--sel); }
+.nav-item .ic { color: var(--ink-soft); flex-shrink: 0; }
+.nav-item.primary { color: var(--ink); font-weight: 600; }
+
+.sb-section {
+  font-size: 11px; font-weight: 600; letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  padding: 16px 10px 5px;
+  font-family: var(--font-mono);
+}
+
+.recent {
+  display: block; width: 100%;
+  padding: 7px 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px; font-weight: 450;
+  color: var(--ink-soft);
+  background: transparent; border: none; cursor: pointer;
+  text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: background .12s, color .12s;
+}
+.recent:hover { background: var(--hover); color: var(--ink); }
+.recent.active { background: var(--raised); color: var(--ink); }
+
+/* ---------- sidebar footer ---------- */
+.sb-foot { padding: 8px; border-top: 1px solid var(--border-soft); display: flex; flex-direction: column; gap: 6px; }
+.update {
+  display: flex; align-items: center; gap: 11px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  background: var(--canvas);
+  border: 1px solid var(--border-soft);
+  cursor: pointer;
+  transition: border-color .12s;
+}
+.update:hover { border-color: var(--border); }
+.update .t { font-size: 13px; font-weight: 600; color: var(--ink); }
+.update .v { font-size: 11px; color: var(--ink-faint); font-family: var(--font-mono); }
+
+.update-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  margin: 0 4px 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  border: none;
+  cursor: pointer;
+  width: calc(100% - 8px);
+  justify-content: center;
+  animation: update-pill-pulse 700ms ease-out 1;
+}
+
+@keyframes update-pill-pulse {
+  0%   { transform: scale(0.92); opacity: 0; }
+  60%  { transform: scale(1.04); opacity: 1; }
+  100% { transform: scale(1); }
+}
+
+.account-wrap { position: relative; }
+.account { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--r-sm); cursor: pointer; width: 100%; border: none; background: transparent; font-family: var(--font-sans); }
+.account:hover { background: var(--hover); }
+.avatar {
+  width: 28px; height: 28px; border-radius: 50%;
+  background: var(--accent); color: var(--on-accent);
+  display: flex; align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 700; flex-shrink: 0;
+}
+.account .nm { font-size: 13px; font-weight: 600; color: var(--ink); }
+.account .pl { font-size: 11.5px; color: var(--ink-faint); }
+
+/* ---------- main pane ---------- */
+.main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; position: relative; }
+.main-top {
+  height: 48px; flex-shrink: 0;
+  display: flex; align-items: center; gap: 10px;
+  padding: 0 16px;
+  -webkit-app-region: drag;
+}
+.main-top .spacer { flex: 1; }
+
+/* ---------- home / empty ---------- */
+.home { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; min-height: 0; }
+.greet {
+  display: flex; align-items: center; gap: 16px;
+  margin-bottom: 30px;
+}
+.greet h1 {
+  font-family: var(--font-display, var(--font-sans));
+  font-size: 40px; font-weight: 500; letter-spacing: -0.02em;
+  margin: 0; color: var(--ink); white-space: nowrap; flex-shrink: 0;
+}
+.greet .gm { transform: translateY(2px); }
+
+/* ---------- composer ---------- */
+.composer-wrap { width: 100%; max-width: 720px; }
+.composer {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-md);
+  padding: 14px 14px 10px;
+  transition: border-color .15s, box-shadow .15s;
+}
+.composer:focus-within { border-color: var(--accent); box-shadow: var(--shadow-md), 0 0 0 3px var(--accent-soft); }
+.composer textarea {
+  width: 100%; border: none; outline: none; resize: none;
+  background: transparent; color: var(--ink);
+  font-family: var(--font-sans); font-size: 15.5px; line-height: 1.5;
+  min-height: 26px; max-height: 220px;
+}
+.composer textarea::placeholder { color: var(--ink-faint); }
+.composer-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.composer-row .spacer { flex: 1; }
+
+.cbtn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 32px; padding: 0 11px;
+  border-radius: var(--r-sm);
+  font-size: 13px; font-weight: 500;
+  color: var(--ink-soft);
+  background: transparent; border: 1px solid transparent; cursor: pointer;
+  transition: background .12s, color .12s;
+}
+.cbtn:hover { background: var(--hover); color: var(--ink); }
+.cbtn.round { width: 32px; padding: 0; justify-content: center; }
+
+.model-pick {
+  display: inline-flex; align-items: center; gap: 7px;
+  height: 32px; padding: 0 10px;
+  border-radius: var(--r-sm);
+  font-size: 13px; font-weight: 600;
+  color: var(--ink); cursor: pointer;
+  background: transparent; border: none;
+  transition: background .12s;
+}
+.model-pick:hover { background: var(--hover); }
+.model-pick .eff { color: var(--ink-faint); font-weight: 500; font-family: var(--font-mono); font-size: 12px; }
+
+.send {
+  width: 34px; height: 34px;
+  border-radius: var(--r-sm);
+  background: var(--accent); color: var(--on-accent);
+  display: inline-flex; align-items: center; justify-content: center;
+  border: none; cursor: pointer;
+  transition: filter .12s, opacity .12s;
+}
+.send:hover { filter: brightness(1.06); }
+.send:disabled { opacity: .4; cursor: default; }
+
+/* quick actions */
+.quick { display: flex; flex-wrap: wrap; gap: 9px; justify-content: center; margin-top: 18px; }
+.qa {
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 38px; padding: 0 15px;
+  border-radius: var(--r-pill);
+  font-size: 13.5px; font-weight: 500;
+  color: var(--ink);
+  background: var(--raised); border: 1px solid var(--border-soft); cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: border-color .12s, transform .08s;
+}
+.qa:hover { border-color: var(--border); }
+.qa:active { transform: translateY(1px); }
+.qa .ic { color: var(--accent); }
+
+/* attachment chips */
+.attaches { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 7px 9px 7px 8px;
+  border-radius: var(--r-sm);
+  background: var(--raised-2); border: 1px solid var(--border-soft);
+  font-size: 12.5px; color: var(--ink);
+}
+.chip .tile { width: 26px; height: 26px; border-radius: 5px; background: var(--accent-soft); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; }
+.chip .nm { font-weight: 500; }
+.chip .sz { color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+.chip .x { color: var(--ink-faint); cursor: pointer; display: flex; }
+.chip .x:hover { color: var(--ink); }
+
+/* attach-chip status states (#177) — pending shows a spinner, failed
+   gets a danger border + retry button, attached uses the default chip
+   styling untouched. */
+.attach-chip.status-attaching { opacity: 0.75; }
+.attach-chip.status-attaching .tile .spinner {
+  width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  animation: attach-spin 0.7s linear infinite;
+  display: inline-block;
+}
+@keyframes attach-spin { to { transform: rotate(360deg); } }
+.attach-chip.status-failed { border-color: var(--danger, #c4564a); }
+.attach-chip.status-failed .tile { background: var(--danger-soft, rgba(196, 86, 74, 0.18)); color: var(--danger, #c4564a); }
+.attach-chip .retry {
+  appearance: none; background: transparent; border: 0;
+  padding: 2px 4px; cursor: pointer; color: var(--ink-faint);
+  display: flex; align-items: center;
+}
+.attach-chip .retry:hover { color: var(--ink); }
+.attach-error {
+  margin-top: 6px; padding: 6px 10px; border-radius: var(--r-sm);
+  background: var(--danger-soft, rgba(196, 86, 74, 0.12));
+  color: var(--danger, #c4564a); font-size: 12.5px;
+}
+.composer-wrap { position: relative; }
+.composer-wrap.drag-over .composer { outline: 2px dashed var(--accent); outline-offset: 4px; }
+.drop-overlay {
+  position: absolute; inset: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: center;
+  background: color-mix(in oklch, var(--raised) 90%, transparent);
+  border-radius: var(--r-md); pointer-events: none;
+  color: var(--accent); font-weight: 600; letter-spacing: 0.5px;
+}
+
+/* ---------- popover ---------- */
+/* A popover is never wider than the screen it is drawn on (#582).
+   `max-width` alone cannot deliver that while `min-width` sits above it:
+   a floor larger than the cap wins, and the box overflows anyway — so the
+   280px floor yields to the same clamp rather than fighting it.
+
+   `100vw` is safe here in a way it is not on `.stage` (see the #467 note
+   there): this is a ceiling, not a width, and it binds only when the box
+   would otherwise exceed the viewport — which is never correct at any
+   breakpoint. The app layer is `position: fixed; inset: 0` and never
+   scrolls the document, so there is no scrollbar gutter for `100vw` to
+   over-count either.
+
+   The clamp is a floor under the whole family, not the fix for the MCP
+   picker being drawn off the left edge: a 280px box anchored `right: 0`
+   to a trigger 213px from the left starts at -67px whatever its width is
+   capped at. That one is fixed by the anchoring rules below plus the
+   ≤640px override at the foot of this file. */
+.pop {
+  position: absolute;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+  z-index: 50;
+  min-width: min(280px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+}
+
+/* Anchoring lives in classes, never in an inline `style` (#582).
+   This is the load-bearing half of that fix: an inline `right: 0` outranks
+   every stylesheet rule short of `!important`, so while the anchor was
+   inline no media query could correct it — the mobile override below would
+   have been unreachable no matter how it was written.
+
+   `.pop-anchor` is the trigger wrapper that gives the popover its
+   containing block. It was an inline `position: relative` on each
+   consumer for the same reason and moves here for the same reason: the
+   ≤640px block re-points the popover at the composer by making this
+   `static`, which an inline value would have blocked.
+
+   The three modifiers reproduce exactly the values they replaced, so at
+   ≥641px every popover renders where it always did. */
+.pop-anchor { position: relative; }
+.pop.pop-above { bottom: calc(100% + 8px); }
+.pop.pop-start { left: 0; }
+.pop.pop-end { right: 0; }
+/* AttachMenu's shorter floor — one short menu row, no server names to fit.
+   Clamped the same way as the base floor, for the same reason. */
+.pop.pop-compact { min-width: min(240px, calc(100vw - 16px)); }
+.pop-h { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-faint); padding: 8px 10px 5px; font-family: var(--font-mono); }
+.opt {
+  display: flex; align-items: flex-start; gap: 10px;
+  padding: 9px 10px; border-radius: var(--r-sm);
+  cursor: pointer; transition: background .1s;
+}
+.opt:hover { background: var(--hover); }
+.opt .ck { width: 16px; margin-left: auto; color: var(--accent); flex-shrink: 0; }
+.opt .nm { font-size: 13.5px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+.opt .tg { font-size: 11px; font-family: var(--font-mono); color: var(--ink-faint); }
+.opt .ds { font-size: 12px; color: var(--ink-soft); margin-top: 2px; line-height: 1.35; }
+.seg { display: flex; gap: 3px; padding: 6px; }
+.seg button {
+  flex: 1; height: 30px; border-radius: var(--r-xs);
+  font-size: 12.5px; font-weight: 600; font-family: var(--font-mono);
+  border: 1px solid var(--border-soft); background: var(--canvas); color: var(--ink-soft);
+  cursor: pointer; transition: all .1s;
+}
+.seg button.on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
+
+.backdrop { position: fixed; inset: 0; z-index: 40; }
+
+/* ---------- conversation ---------- */
+.convo { flex: 1; overflow-y: auto; min-height: 0; }
+.convo-inner { max-width: 720px; margin: 0 auto; padding: 16px 24px 40px; display: flex; flex-direction: column; gap: 28px; }
+.load-earlier {
+  align-self: center;
+  padding: 6px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--raised);
+  color: var(--ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+.load-earlier:hover { background: var(--hover); color: var(--ink); }
+.turn { display: flex; flex-direction: column; gap: 8px; }
+.turn.user { align-items: flex-end; }
+.bubble {
+  max-width: 80%;
+  background: var(--raised); border: 1px solid var(--border-soft);
+  padding: 11px 15px; border-radius: var(--r-lg);
+  font-size: 15px; line-height: 1.55; color: var(--ink);
+}
+.msg { font-size: 15.5px; line-height: 1.62; color: var(--ink); }
+.msg p { margin: 0 0 14px; }
+.msg p:last-child { margin-bottom: 0; }
+.msg strong { font-weight: 700; }
+.msg em { font-style: italic; }
+.msg del { color: var(--ink-faint); text-decoration: line-through; }
+
+/* Headings — visually distinct but not overwhelming inside a chat bubble. */
+.msg h1, .msg h2, .msg h3, .msg h4, .msg h5, .msg h6 {
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.3;
+  margin: 18px 0 8px;
+}
+.msg h1:first-child, .msg h2:first-child, .msg h3:first-child,
+.msg h4:first-child, .msg h5:first-child, .msg h6:first-child { margin-top: 0; }
+.msg h1 { font-size: 22px; }
+.msg h2 { font-size: 19px; }
+.msg h3 { font-size: 17px; }
+.msg h4 { font-size: 15.5px; }
+.msg h5, .msg h6 { font-size: 14.5px; color: var(--ink-faint); }
+
+/* Lists — both ordered and unordered get the same column-flex layout. */
+.msg ol, .msg ul {
+  margin: 0 0 14px; padding-left: 22px;
+  display: flex; flex-direction: column; gap: 8px;
+}
+.msg li { line-height: 1.55; }
+.msg li > p { margin: 0; }                   /* tight lists when react-markdown wraps li text in <p> */
+.msg li > p + p { margin-top: 4px; }
+.msg li input[type="checkbox"] { margin-right: 6px; vertical-align: -1px; }
+
+/* Inline + fenced code. */
+.msg code {
+  font-family: var(--font-mono); font-size: 0.92em;
+  background: var(--raised-2); color: var(--ink);
+  padding: 1px 5px; border-radius: 4px;
+  border: 1px solid var(--border);
+}
+.msg pre {
+  margin: 0 0 14px; padding: 12px 14px;
+  background: var(--raised-2); border: 1px solid var(--border);
+  border-radius: var(--r-md); overflow-x: auto; line-height: 1.5;
+}
+.msg pre code {
+  background: none; border: none; padding: 0;
+  font-size: 13.5px;
+}
+
+/* Rendered ```mermaid diagrams (#278). Constrained to the conversation
+   column; the SVG scales down on narrow viewports, scrolls if it can't. */
+.msg .mermaid-block {
+  margin: 0 0 14px; padding: 12px 14px;
+  background: var(--raised-2); border: 1px solid var(--border);
+  border-radius: var(--r-md); overflow-x: auto; max-width: 100%;
+  text-align: center;
+}
+.msg .mermaid-block svg { max-width: 100%; height: auto; }
+/* Parse-error fallback: show the raw source as a normal code block plus a
+   small caption instead of the diagram chrome. */
+.msg .mermaid-error {
+  padding: 0; background: none; border: 0;
+  overflow-x: visible; text-align: left;
+}
+.msg .mermaid-error .mermaid-source { margin: 0 0 6px; }
+.msg .mermaid-error-caption { font-size: 12.5px; color: var(--danger); }
+
+/* Links, quotes, separators. */
+.msg a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.msg a:hover { filter: brightness(1.1); }
+.msg blockquote {
+  margin: 0 0 14px; padding: 4px 0 4px 14px;
+  border-left: 3px solid var(--border); color: var(--ink-faint);
+}
+.msg blockquote > :last-child { margin-bottom: 0; }
+.msg hr { border: 0; border-top: 1px solid var(--border); margin: 18px 0; }
+
+/* GFM tables. */
+.msg table {
+  border-collapse: collapse; margin: 0 0 14px;
+  font-size: 14px; min-width: 200px;
+}
+.msg th, .msg td {
+  border: 1px solid var(--border); padding: 6px 10px; text-align: left;
+}
+.msg th { background: var(--raised-2); font-weight: 600; }
+
+.msg .cursor { display: inline-block; width: 8px; height: 17px; background: var(--accent); vertical-align: -2px; margin-left: 1px; animation: blink 1s steps(2) infinite; border-radius: 1px; }
+@keyframes blink { 0%,50%{opacity:1} 50.01%,100%{opacity:0} }
+.assistant-head { display: flex; align-items: center; gap: 9px; margin-bottom: 4px; }
+.assistant-head .nm { font-size: 13px; font-weight: 700; color: var(--ink); }
+.assistant-head .mdl { font-size: 11px; font-family: var(--font-mono); color: var(--ink-faint); }
+.msg-actions { display: flex; gap: 2px; margin-top: 4px; }
+
+/* stream-failure chip (#212) — rendered under an assistant turn when
+   the SSE stream emits an `error` frame or closes without a terminal
+   frame. Mirrors the .attach-error danger palette. */
+.stream-error {
+  display: flex; align-items: center; gap: 10px;
+  margin-top: 8px; padding: 8px 12px;
+  border: 1px solid var(--danger);
+  border-radius: var(--r-sm);
+  background: var(--danger-soft);
+  color: var(--danger); font-size: 13px;
+}
+.stream-error-msg { flex: 1; min-width: 0; }
+.stream-error-retry {
+  appearance: none; background: transparent;
+  border: 1px solid var(--danger); border-radius: var(--r-pill);
+  padding: 3px 10px; cursor: pointer;
+  color: var(--danger); font-size: 12.5px; font-weight: 600;
+  display: inline-flex; align-items: center; gap: 5px;
+  flex-shrink: 0;
+}
+.stream-error-retry:hover {
+  background: var(--danger);
+  color: var(--canvas);
+}
+
+/* follow-up chip row — appears below the last assistant turn when the
+   backend supplies suggestions via the `follow_ups_suggested` SSE event. */
+.followups { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+.followup-chip {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  color: var(--ink);
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.followup-chip:hover { background: var(--sel); border-color: var(--accent); }
+
+/* inline asset card (#327) — a <button> reusing the artifact-card tokens */
+.art-inline {
+  display: block; width: 100%; text-align: left; padding: 0;
+  font: inherit; color: inherit; appearance: none; -webkit-appearance: none;
+  margin: 4px 0 0; border: 1px solid var(--border); border-radius: var(--r-md);
+  overflow: hidden; background: var(--raised-2); max-width: 420px; cursor: pointer;
+  transition: border-color .12s;
+}
+.art-inline:hover { border-color: var(--accent); }
+.art-inline .ah { display: flex; align-items: center; gap: 10px; padding: 12px 14px; }
+.art-inline .ic { width: 34px; height: 34px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.art-inline .at-wrap { min-width: 0; }
+.art-inline .at { font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.art-inline .as { font-size: 11.5px; color: var(--ink-faint); font-family: var(--font-mono); }
+.art-inline .expand-ic { margin-left: auto; color: var(--ink-faint); display: flex; flex-shrink: 0; }
+
+/* fence-decorate (#362) — a located fence for a kind=code asset renders as
+   its native <pre><code> block (NOT swapped to a card) decorated with a
+   small "open in panel" button so ArtifactPanel's Copy / Download /
+   full-height view stays reachable. The wrapper owns the block's bottom
+   margin so the affordance tucks directly under the code. */
+.code-decorated { margin: 0 0 14px; }
+.code-decorated pre { margin-bottom: 6px; }
+.code-open-panel {
+  display: inline-flex; align-items: center; gap: 5px;
+  appearance: none; -webkit-appearance: none;
+  background: transparent; border: 1px solid var(--border);
+  border-radius: var(--r-pill); padding: 3px 10px;
+  color: var(--ink-faint); font-size: 12px; font-weight: 500;
+  font-family: inherit; cursor: pointer;
+  transition: border-color .12s, color .12s;
+}
+.code-open-panel:hover { border-color: var(--accent); color: var(--accent); }
+.code-open-panel-ic { display: flex; }
+
+/* inline transcript image (#361) — a <button> wrapping a responsive <img>.
+   Bytes are Bearer-fetched into a blob object URL (see useAssetContent), so
+   there is never a plain remote src. The height cap is the whole point: a
+   full-res generated PNG (~3.8 MB) must never dump at full size into the
+   flow — object-fit:contain preserves aspect within the cap. Mirrors the
+   .art-image img token treatment. */
+.convo-img {
+  display: block; position: relative; margin: 4px 0 0; padding: 0;
+  font: inherit; color: inherit; appearance: none; -webkit-appearance: none;
+  border: none; background: none; max-width: 100%; cursor: pointer;
+  line-height: 0; border-radius: var(--r-md);
+}
+.convo-img img {
+  display: block; max-width: 100%; max-height: 360px; height: auto;
+  object-fit: contain; border-radius: var(--r-md);
+  border: 1px solid var(--border-soft);
+}
+.convo-img .convo-img-expand {
+  position: absolute; top: 8px; right: 8px; display: flex;
+  padding: 5px; border-radius: var(--r-sm); color: var(--ink-faint);
+  background: var(--raised); box-shadow: var(--shadow-sm);
+  opacity: 0; transition: opacity .12s;
+}
+.convo-img:hover .convo-img-expand,
+.convo-img:focus-visible .convo-img-expand { opacity: 1; }
+/* placeholder holding the row while the blob resolves so the transcript
+   doesn't reflow when the image lands. */
+.convo-img-loading {
+  margin: 4px 0 0; height: 160px; max-width: 320px;
+  border-radius: var(--r-md); background: var(--raised-2);
+  border: 1px solid var(--border-soft);
+}
+
+/* inline transcript data preview (#363) — a kind=data (CSV) asset renders as
+   a capped .art-table (10 rows × 8 cols) in the flow. The table stays
+   selectable/scrollable inside its own scroll box, so the "Open full table"
+   affordance — not the element — is the panel click target (design Q4). */
+.convo-data { margin: 8px 0 0; }
+.convo-data-scroll {
+  max-height: 320px; overflow: auto;
+  border: 1px solid var(--border-soft); border-radius: var(--r-md);
+  background: var(--raised);
+}
+.convo-data-table { margin: 0; }
+.convo-data-table th {
+  position: sticky; top: 0; z-index: 1; background: var(--raised);
+}
+.convo-data-loading {
+  margin: 8px 0 0; height: 120px; max-width: 420px;
+  border-radius: var(--r-md); background: var(--raised-2);
+  border: 1px solid var(--border-soft);
+}
+
+/* inline transcript document preview (#363) — a kind=document (markdown)
+   asset renders as capped markdown (~40 lines / ~2 KB). When clamped a fade
+   over the bottom edge signals there's more; "Open full document" opens the
+   full-fidelity panel. */
+.convo-doc { margin: 8px 0 0; }
+.convo-doc-body {
+  position: relative; overflow: auto;
+  font-size: 14px; line-height: 1.6; color: var(--ink);
+  border: 1px solid var(--border-soft); border-radius: var(--r-md);
+  background: var(--raised); padding: 12px 16px;
+}
+.convo-doc-body > :first-child { margin-top: 0; }
+.convo-doc-body > :last-child { margin-bottom: 0; }
+/* Only the CLAMPED preview clips (max-height + hidden) so the bottom fade
+   reads as "there's more". A non-clamped preview keeps `overflow: auto` so
+   wide content (e.g. a long code line) scrolls rather than being clipped —
+   the preview stays selectable/scrollable per design Q4. */
+.convo-doc.is-clamped .convo-doc-body { max-height: 340px; overflow: hidden; }
+.convo-doc.is-clamped .convo-doc-body::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 0;
+  height: 72px; pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--raised));
+}
+.convo-doc-loading {
+  margin: 8px 0 0; height: 120px; max-width: 480px;
+  border-radius: var(--r-md); background: var(--raised-2);
+  border: 1px solid var(--border-soft);
+}
+
+/* shared "open full" affordance for the data + document previews — the panel
+   click target (the preview element itself stays selectable). Mirrors the
+   fence-decorate .code-open-panel pill. */
+.convo-open-full {
+  display: inline-flex; align-items: center; gap: 8px;
+  appearance: none; -webkit-appearance: none;
+  background: transparent; border: 1px solid var(--border);
+  border-radius: var(--r-pill); padding: 4px 12px; margin: 8px 0 0;
+  color: var(--ink-faint); font-size: 12px; font-weight: 500;
+  font-family: inherit; cursor: pointer;
+  transition: border-color .12s, color .12s;
+}
+.convo-open-full:hover { border-color: var(--accent); color: var(--accent); }
+.convo-open-full-meta {
+  color: var(--ink-soft); font-size: 11.5px;
+  padding-right: 8px; border-right: 1px solid var(--border);
+}
+.convo-open-full-cta { display: inline-flex; align-items: center; gap: 5px; }
+
+.bottom-composer { flex-shrink: 0; padding: 0 24px 18px; }
+.bottom-composer .composer-wrap { margin: 0 auto; }
+.disclaimer { text-align: center; font-size: 11.5px; color: var(--ink-faint); margin-top: 9px; }
+
+/* ---------- content views (projects / artifacts / settings) ---------- */
+.view { flex: 1; overflow-y: auto; min-height: 0; }
+.view-inner { max-width: 920px; margin: 0 auto; padding: 8px 32px 48px; }
+.view-head { margin-bottom: 24px; }
+.view-head h2 { font-family: var(--font-display, var(--font-sans)); font-size: 26px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 5px; }
+.view-head p { font-size: 14px; color: var(--ink-soft); margin: 0; }
+
+.grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+.card {
+  background: var(--raised); border: 1px solid var(--border-soft);
+  border-radius: var(--r-md); padding: 18px; cursor: pointer;
+  transition: border-color .12s, transform .08s, box-shadow .12s;
+}
+.card:hover { border-color: var(--border); box-shadow: var(--shadow-md); }
+.card:active { transform: translateY(1px); }
+.card .ct { display: flex; align-items: center; gap: 11px; margin-bottom: 11px; }
+.card .badge { width: 36px; height: 36px; border-radius: var(--r-sm); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.card h3 { font-size: 15.5px; font-weight: 600; margin: 0; color: var(--ink); flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .desc { font-size: 13px; color: var(--ink-soft); line-height: 1.5; margin: 0 0 14px; }
+.card .meta { display: flex; gap: 16px; font-size: 12px; color: var(--ink-faint); font-family: var(--font-mono); }
+.card .meta span { display: inline-flex; align-items: center; gap: 5px; }
+
+.new-card {
+  border: 1px dashed var(--border); background: transparent;
+  display: flex; align-items: center; justify-content: center; gap: 9px;
+  font-size: 14px; font-weight: 600; color: var(--ink-soft); min-height: 132px;
+}
+.new-card:hover { color: var(--accent); border-color: var(--accent); box-shadow: none; }
+
+.list-row {
+  display: flex; align-items: center; gap: 14px;
+  padding: 14px 16px; border-radius: var(--r-md);
+  border: 1px solid var(--border-soft); background: var(--raised); margin-bottom: 9px; cursor: pointer;
+  transition: border-color .12s;
+}
+.list-row:hover { border-color: var(--border); }
+.list-row .badge { width: 38px; height: 38px; border-radius: var(--r-sm); flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: var(--accent-soft); color: var(--accent-ink); }
+.list-row .info { flex: 1; min-width: 0; }
+.list-row .ti { font-size: 14.5px; font-weight: 600; color: var(--ink); }
+.list-row .sub { font-size: 12px; color: var(--ink-faint); font-family: var(--font-mono); margin-top: 2px; }
+.list-row .kind { font-size: 11.5px; font-weight: 600; font-family: var(--font-mono); color: var(--accent-ink); background: var(--accent-soft); padding: 4px 9px; border-radius: var(--r-pill); }
+
+/* ---------- settings ---------- */
+.set-group { margin-bottom: 30px; }
+.set-group h3 { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; font-family: var(--font-mono); color: var(--ink-faint); margin: 0 0 12px; font-weight: 600; }
+.set-row {
+  display: flex; align-items: center; gap: 16px;
+  padding: 16px 18px; background: var(--raised); border: 1px solid var(--border-soft);
+  border-radius: var(--r-md); margin-bottom: 9px;
+}
+.set-row .lbl { font-size: 14px; font-weight: 600; color: var(--ink); }
+.set-row .hint { font-size: 12.5px; color: var(--ink-soft); margin-top: 2px; }
+.set-row .ctl { margin-left: auto; }
+
+.toggle {
+  width: 44px; height: 26px; border-radius: var(--r-pill);
+  background: var(--border); border: none; cursor: pointer; position: relative;
+  transition: background .15s;
+}
+.toggle.on { background: var(--accent); }
+.toggle .knob { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: var(--on-accent); transition: left .15s; box-shadow: var(--shadow-sm); }
+.toggle.on .knob { left: 21px; }
+
+.seg-ctl { display: inline-flex; gap: 3px; padding: 3px; background: var(--canvas); border: 1px solid var(--border-soft); border-radius: var(--r-sm); }
+.seg-ctl button { height: 30px; padding: 0 13px; border-radius: var(--r-xs); border: none; background: transparent; color: var(--ink-soft); font-size: 12.5px; font-weight: 600; font-family: var(--font-mono); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+.seg-ctl button.on { background: var(--accent); color: var(--on-accent); }
+
+.swatches { display: flex; gap: 9px; }
+.swatch { width: 30px; height: 30px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; transition: transform .1s; }
+.swatch:hover { transform: scale(1.08); }
+.swatch.on { border-color: var(--ink); }
+
+/* ---------- project detail ---------- */
+.back-btn { display: inline-flex; align-items: center; gap: 5px; background: none; border: none; cursor: pointer; color: var(--ink-soft); font-family: var(--font-sans); font-size: 13px; font-weight: 600; padding: 4px 0; margin-bottom: 16px; }
+.back-btn:hover { color: var(--ink); }
+.proj-head { display: flex; align-items: flex-start; gap: 14px; margin-bottom: 24px; }
+.proj-head .badge { width: 48px; height: 48px; border-radius: var(--r-md); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.proj-head h2 { font-family: var(--font-display, var(--font-sans)); font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 4px; color: var(--ink); }
+.proj-head p { font-size: 14px; color: var(--ink-soft); margin: 0; }
+.proj-section { margin-top: 30px; }
+.proj-section-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.proj-section-h h3 { font-family: var(--font-mono); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-faint); font-weight: 600; margin: 0; white-space: nowrap; }
+.ghost-sm { display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 10px; border-radius: var(--r-sm); border: 1px solid var(--border-soft); background: transparent; color: var(--ink-soft); font-size: 12.5px; font-weight: 600; font-family: var(--font-sans); cursor: pointer; }
+.ghost-sm:hover { border-color: var(--border); color: var(--ink); }
+.doc-row { display: flex; flex-wrap: wrap; gap: 9px; }
+.doc-chip { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px 8px 9px; border-radius: var(--r-sm); border: 1px solid var(--border-soft); background: var(--raised); font-size: 13px; color: var(--ink); white-space: nowrap; }
+.doc-chip .dc-ic { color: var(--accent-ink); display: flex; }
+.proj-chat { display: flex; align-items: center; gap: 11px; width: 100%; padding: 12px 14px; border-radius: var(--r-md); border: 1px solid var(--border-soft); background: var(--raised); margin-bottom: 8px; cursor: pointer; text-align: left; font-family: var(--font-sans); transition: border-color .12s; }
+.proj-chat:hover { border-color: var(--border); }
+.proj-chat .pc-ic { color: var(--ink-faint); display: flex; flex-shrink: 0; }
+.proj-chat .pc-t { flex: 1; font-size: 14px; color: var(--ink); }
+.proj-chat .pc-go { color: var(--ink-faint); display: flex; }
+
+/* ---------- artifact viewer panel ---------- */
+.art-panel-wrap { position: absolute; inset: 0; z-index: 60; display: flex; justify-content: flex-end; }
+.art-backdrop { position: absolute; inset: 0; background: oklch(0 0 0 / 0.28); animation: artfade .15s ease; }
+.art-panel { position: relative; width: min(580px, 66%); background: var(--canvas); border-left: 1px solid var(--border); box-shadow: -24px 0 60px rgba(0,0,0,.2); display: flex; flex-direction: column; animation: artslide .22s cubic-bezier(.4,0,.2,1); }
+@keyframes artslide { from { transform: translateX(28px); opacity: .5; } to { transform: none; opacity: 1; } }
+@keyframes artfade { from { opacity: 0; } to { opacity: 1; } }
+.art-phead { display: flex; align-items: center; gap: 9px; padding: 11px 12px; border-bottom: 1px solid var(--border-soft); flex-shrink: 0; }
+.art-phead .ic { width: 32px; height: 32px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-ink); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.art-phead .t { font-size: 14px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.art-phead .s { font-size: 11.5px; color: var(--ink-faint); margin-top: 1px; }
+.art-pbody { flex: 1; overflow: auto; padding: 20px; min-height: 0; }
+.art-code { margin: 0; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.65; color: var(--ink); background: var(--raised-2); border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 16px; overflow: auto; white-space: pre; }
+.art-doc h4 { font-size: 13px; font-weight: 700; margin: 0 0 8px; color: var(--ink); }
+.art-doc p { font-size: 14px; line-height: 1.65; color: var(--ink); margin: 0 0 18px; }
+.art-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.art-table th { text-align: left; font-family: var(--font-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-faint); padding: 8px 10px; border-bottom: 1px solid var(--border); font-weight: 600; }
+.art-table td { padding: 9px 10px; border-bottom: 1px solid var(--border-soft); color: var(--ink); }
+.art-table td.mono { font-family: var(--font-mono); font-size: 12.5px; }
+.art-chart { background: var(--raised-2); border: 1px solid var(--border-soft); border-radius: var(--r-md); padding: 18px 12px 12px; }
+.art-cap { font-size: 11.5px; color: var(--ink-faint); margin-top: 8px; text-align: center; }
+.art-ph { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; height: 240px; border: 1px dashed var(--border); border-radius: var(--r-md); color: var(--ink-faint); font-size: 14px; }
+.art-ph .mono { font-size: 11.5px; }
+
+/* ---------- artifacts browse (#328) ---------- */
+.art-empty { padding: 28px 4px; color: var(--ink-soft); font-size: 14px; text-align: center; }
+.art-loadmore {
+  display: block; margin: 16px auto 0; padding: 8px 18px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--raised); color: var(--ink);
+  font-family: var(--font-sans); font-size: 13px; font-weight: 600; cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.art-loadmore:hover { border-color: var(--ink-faint); background: var(--raised-2); }
+.art-loadmore:disabled { opacity: 0.6; cursor: default; }
+.art-image { display: flex; justify-content: center; }
+.art-image img { max-width: 100%; height: auto; border-radius: var(--r-md); border: 1px solid var(--border-soft); }
+.art-loading { color: var(--ink-faint); font-size: 13.5px; padding: 8px 2px; }
+.art-error { color: var(--ink-soft); font-size: 14px; line-height: 1.6; padding: 8px 2px; }
+.art-fallback {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; height: 240px; border: 1px dashed var(--border); border-radius: var(--r-md);
+  color: var(--ink-faint); font-size: 14px; text-align: center;
+}
+.art-fallback .art-loadmore { margin-top: 0; }
+
+/* ---------- auth / sign-in ---------- */
+.auth { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 24px; position: relative; min-height: 0; }
+.auth-top { position: absolute; top: 0; left: 0; right: 0; height: 46px; display: flex; align-items: center; padding: 0 16px; -webkit-app-region: drag; }
+.auth-card { width: 100%; max-width: 360px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.auth-card .mk { margin-bottom: 22px; }
+.auth-card h1 { font-family: var(--font-display, var(--font-sans)); font-size: 28px; font-weight: 600; letter-spacing: -0.02em; margin: 0 0 8px; color: var(--ink); }
+.auth-card p { font-size: 15px; color: var(--ink-soft); margin: 0 0 30px; }
+.google-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+  width: 100%; height: 48px; border-radius: var(--r-md);
+  border: 1px solid var(--border); background: var(--raised); color: var(--ink);
+  font-family: var(--font-sans); font-size: 15px; font-weight: 600; cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: border-color .12s, background .12s;
+}
+.google-btn:hover { border-color: var(--ink-faint); background: var(--raised-2); }
+.google-btn:disabled { opacity: .75; cursor: default; }
+.auth-fine { font-size: 12px; color: var(--ink-faint); margin-top: 18px; line-height: 1.55; max-width: 290px; }
+.auth-fine a { color: var(--ink-soft); text-decoration: underline; }
+.auth-foot { position: absolute; bottom: 24px; font-size: 12.5px; color: var(--ink-faint); text-align: center; padding: 0 16px; }
+.spinner { width: 18px; height: 18px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ---------- frame toggle (prototype control) ---------- */
+.frame-ctl {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  z-index: 100;
+  display: flex; gap: 3px; padding: 4px;
+  background: oklch(0.2 0.01 60 / 0.72); backdrop-filter: blur(12px);
+  border-radius: var(--r-pill); border: 1px solid oklch(1 0 0 / 0.12);
+}
+.frame-ctl button {
+  height: 28px; padding: 0 13px; border-radius: var(--r-pill);
+  border: none; background: transparent; color: oklch(0.85 0.01 70);
+  font-size: 12px; font-weight: 600; font-family: var(--font-mono); cursor: pointer;
+  white-space: nowrap;
+  transition: background .12s, color .12s;
+}
+.frame-ctl button.on { background: oklch(1 0 0 / 0.16); color: #fff; }
+.frame-ctl button:hover:not(.on) { color: #fff; }
+
+/* ----- Chat row hover menu ----------------------------------------- */
+.recent-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.recent-wrap .recent {
+  flex: 1;
+  padding-right: 30px;  /* room for the menu button */
+}
+.recent-menu-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: var(--ink-faint);
+  opacity: 0;
+  transition: opacity .12s ease, background-color .12s ease;
+  cursor: pointer;
+}
+.recent-wrap:hover .recent-menu-btn,
+.recent-menu-btn:focus-visible {
+  opacity: 1;
+}
+.recent-menu-btn:hover {
+  background: var(--raised);
+  color: var(--ink);
+}
+
+/* ----- ChatRowMenu popover ----------------------------------------- */
+.chat-row-menu {
+  min-width: 220px;
+  padding: 4px;
+  z-index: 60;
+}
+.chat-row-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+  font-size: 13.5px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.chat-row-menu-item:hover:not(.disabled) {
+  background: var(--raised);
+}
+.chat-row-menu-item.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.chat-row-menu-item.danger {
+  color: var(--danger);
+}
+.chat-row-menu-item.danger:hover {
+  background: var(--danger-soft);
+}
+
+/* ----- Modal ------------------------------------------------------- */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  z-index: 90;
+}
+.modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 22px 22px 18px;
+  min-width: 360px;
+  max-width: 480px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.35);
+  z-index: 91;
+}
+.modal-heading {
+  margin: 0 0 12px;
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.modal-label {
+  display: block;
+  font-size: 12px;
+  color: var(--ink-faint);
+  margin: 0 0 6px;
+}
+.modal-input {
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--ink);
+  font-size: 14px;
+  outline: none;
+}
+.modal-input:focus {
+  border-color: var(--accent);
+}
+.modal-body {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-soft);
+}
+.modal-error {
+  margin: 8px 0 0;
+  font-size: 12.5px;
+  color: var(--danger);
+}
+.modal-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+.btn-primary,
+.btn-secondary,
+.btn-danger {
+  padding: 7px 14px;
+  border-radius: 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+.btn-primary {
+  background: var(--accent);
+  color: white;
+}
+.btn-primary:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.btn-secondary {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--border);
+}
+.btn-secondary:hover {
+  background: var(--raised);
+}
+.btn-danger {
+  background: var(--danger);
+  color: white;
+}
+.btn-danger:hover {
+  filter: brightness(1.08);
+}
+
+/* ----- Conversation chat header ----------------------------------- */
+.chat-hd {
+  display: flex;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  min-height: 44px;
+}
+.chat-hd-spacer { flex: 1; }
+.chat-hd-title {
+  background: transparent;
+  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+.chat-hd-title:hover { background: var(--raised); }
+.chat-hd-share {
+  margin-left: auto;
+}
+.chat-hd-share[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ----- Tool-step list (#181 PR-3) --------------------------------- */
+/* Collapsible "like having hands" affordance under an assistant turn
+   that used tools. Default collapsed; click the toggle to reveal the
+   per-step ToolResultBlock(s). */
+.tool-steps {
+  margin: 4px 0 0;
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+}
+.tool-steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: none;
+  border: 0;
+  color: var(--ink-faint);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  padding: 2px 0;
+}
+.tool-steps-toggle:hover { color: var(--ink); }
+.tool-steps-compact {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--ink-faint);
+  font-size: 13px;
+  list-style: disc;
+}
+.tool-steps-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  list-style: decimal;
+}
+.tool-step-row { padding: 4px 0; }
+.tool-step-row-chain-cap {
+  color: var(--ink-faint);
+  font-style: italic;
+}
+.tool-step-row-error { color: var(--danger); }
+.tool-step-row-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+.tool-step-status {
+  color: var(--ink-faint);
+  font-size: 12.5px;
+}
+.tool-result-block { margin-top: 4px; }
+.tool-result-summary {
+  background: var(--raised);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  margin: 0;
+}
+
+/* ─── code-output renderer (#183) ───────────────────────────── */
+.tool-result-block[data-kind="code-output"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.code-output-pane {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+
+.code-output-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 12px;
+  background: var(--raised);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+.code-output-toggle {
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0;
+}
+
+.code-output-text {
+  margin: 0;
+  padding: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 360px;
+  overflow: auto;
+}
+
+.code-output-stderr {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.code-output-stderr summary {
+  cursor: pointer;
+  color: var(--ink-soft);
+}
+
+.code-output-stderr pre {
+  margin-top: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.code-output-image {
+  max-width: 100%;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+}
+
+.code-output-meta {
+  font-size: 12px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+/* MCP — Add server modal (#207) */
+.mcp-add-form { display: flex; flex-direction: column; gap: 12px; }
+.mcp-add-form .modal-h { margin: 0 0 4px; font-size: 1.05rem; font-weight: 600; color: var(--ink); }
+.mcp-field { display: flex; flex-direction: column; gap: 4px; }
+.mcp-field > span { font-size: 0.85rem; color: var(--ink-faint); }
+.mcp-field > input {
+  background: var(--canvas);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+}
+.mcp-authtype { display: flex; flex-direction: column; gap: 6px; }
+.mcp-authtype-opt {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 0.9rem; color: var(--ink); cursor: pointer;
+}
+.mcp-authtype-opt > input { accent-color: var(--accent); }
+.mcp-consent {
+  font-size: 0.85rem;
+  color: var(--ink-faint);
+  background: var(--raised);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
+}
+.mcp-err { color: var(--danger); font-size: 0.9rem; }
+.mcp-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* MCP — Customize section list (#207) */
+.mcp-list { display: flex; flex-direction: column; gap: 8px; list-style: none; padding: 0; margin: 8px 0 0; }
+.mcp-row {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+  background: var(--raised); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 10px 12px;
+}
+.mcp-row-main { flex: 1; min-width: 0; }
+.mcp-row-name { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+.mcp-row-url { font-size: 0.8rem; color: var(--ink-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-row-actions { display: flex; align-items: center; gap: 8px; }
+/* Default --ink-faint covers any unknown auth_status the backend might
+ * return — the row label intentionally renders the raw status string,
+ * but without a default the dot itself would be invisible. */
+.mcp-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--ink-faint); }
+/* No semantic "success" token exists in channel.css today; the green
+ * literal is the only use-site of a non-token color and is intentionally
+ * left as OKLCH here. Expired / revoked map to --danger; never_authed
+ * to --ink-faint so it adapts between light and dark themes. */
+.mcp-dot-active { background: oklch(0.70 0.16 150); }
+.mcp-dot-expired, .mcp-dot-revoked { background: var(--danger); }
+.mcp-dot-never_authed { background: var(--ink-faint); }
+.mcp-status-text {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: var(--ink-faint);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 1px 6px;
+  margin-left: 4px;
+}
+
+/* MCP — Featured integrations (#405) */
+.mcp-featured { margin-top: 16px; }
+.mcp-featured-title {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-family: var(--font-mono);
+  color: var(--ink-faint);
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.mcp-featured-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+.mcp-featured-card {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 12px 14px;
+}
+.mcp-featured-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.mcp-featured-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.mcp-featured-enabled {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--accent-ink);
+}
+.mcp-featured-desc {
+  font-size: 0.85rem;
+  color: var(--ink-soft);
+  margin: 8px 0 0;
+  line-height: 1.45;
+}
+.mcp-featured-note {
+  font-size: 0.8rem;
+  color: var(--ink-faint);
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 8px 10px;
+  margin: 8px 0 0;
+}
+.mcp-featured-err { margin-top: 8px; }
+.mcp-featured-enable {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.mcp-featured-tokenlink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  font-size: 0.82rem;
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+.mcp-featured-tokenlink:hover { text-decoration: underline; }
+
+/* MCP picker (#207) */
+.mcp-pill {
+  display: inline-flex; align-items: center; gap: 6px;
+  background: var(--raised); border: 1px solid var(--border);
+  border-radius: var(--r-sm); padding: 4px 8px;
+  font-size: 0.85rem; color: var(--ink);
+  cursor: pointer;
+}
+.mcp-pill:hover { background: var(--canvas); }
+
+/* ---------- "What Channel remembers" (#479, epic #129) ----------
+   Read-only memory panel inside /app/customize. Self-contained block;
+   every colour is a token from channel.css.
+
+   The prose classes below carry their own type scale rather than reusing
+   `.hint`: that rule is scoped `.set-row .hint`, so a `.hint` sitting
+   directly under `.set-group` — as this panel's notes do — inherits body
+   size and reads as content instead of annotation. */
+.mem-lead {
+  margin: 0 0 12px;
+  font-size: 12.5px; line-height: 1.55; color: var(--ink-soft);
+}
+.mem-note {
+  margin: 8px 0 0;
+  font-size: 12.5px; line-height: 1.55; color: var(--ink-soft);
+}
+.mem-empty {
+  margin: 14px 0 0;
+  font-size: 13.5px; color: var(--ink-soft);
+}
+
+.mem-filters {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 9px;
+  margin: 14px 0;
+}
+.mem-chatfilter {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--raised); color: var(--ink-soft);
+  font-family: var(--font-mono); font-size: 12px; font-weight: 600;
+  cursor: pointer;
+  transition: border-color .12s, color .12s;
+}
+.mem-chatfilter:hover { border-color: var(--ink-faint); color: var(--ink); }
+
+.mem-group { margin-bottom: 18px; }
+.mem-group-head {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 8px;
+  font-size: 12.5px; font-weight: 600; color: var(--ink-soft);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.mem-record {
+  padding: 12px 14px; margin-bottom: 7px;
+  background: var(--raised);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--r-md);
+}
+.mem-record-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin-bottom: 6px;
+}
+.mem-kind {
+  font-size: 11px; font-weight: 600; font-family: var(--font-mono);
+  color: var(--accent-ink); background: var(--accent-soft);
+  padding: 3px 8px; border-radius: var(--r-pill);
+}
+.mem-role { font-size: 12px; font-weight: 600; color: var(--ink); }
+.mem-time { font-size: 12px; color: var(--ink-faint); font-family: var(--font-mono); }
+.mem-badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 11px; font-weight: 600; font-family: var(--font-mono);
+  color: var(--ink-soft);
+  border: 1px solid var(--border);
+  padding: 2px 8px; border-radius: var(--r-pill);
+}
+
+/* `pre-wrap` is what makes the stored bytes legible without a Markdown
+   pass — see the render-site comment in MemorySection.jsx (#465). */
+.mem-text {
+  margin: 0;
+  font-size: 13.5px; line-height: 1.55; color: var(--ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.mem-loadmore {
+  display: block; margin: 14px auto 0; padding: 8px 18px;
+  border: 1px solid var(--border); border-radius: var(--r-pill);
+  background: var(--raised); color: var(--ink);
+  font-family: var(--font-sans); font-size: 13px; font-weight: 600;
+  cursor: pointer;
+  transition: border-color .12s, background .12s;
+}
+.mem-loadmore:hover { border-color: var(--ink-faint); background: var(--raised-2); }
+.mem-loadmore:disabled { opacity: 0.6; cursor: default; }
+
+/* ============================================================
+   MOBILE — responsive chat-app layout (Tier 1 of #125, issue #425)
+
+   Everything in this block is gated behind `@media (max-width: 640px)`
+   so wide viewports stay byte-for-byte unchanged (desktop must not
+   regress), with three deliberate base-rule exceptions below, each of
+   which is a no-op at ≥641px. The two mobile-only chrome elements —
+   `.mobile-topbar` and `.mobile-nav-backdrop` — default to
+   `display: none` here at base and are switched on only inside the
+   media query, so they are inert on desktop even though Shell always
+   renders the topbar. `.table-scroll` (#468) is the third: it paints
+   nothing while its content fits, which on desktop it does.
+
+   Kept as a self-contained trailing section so a parallel edit to
+   app.css (e.g. #400 admin styles) rebases cleanly.
+   ============================================================ */
+
+.mobile-topbar { display: none; }
+.mobile-nav-backdrop { display: none; }
+
+/* Scroll box for a full-width `.art-table` (#468) — same shape as
+   `.convo-data-scroll` (#363), which is the existing precedent for a
+   scrollable table in this file.
+
+   The WRAPPER is the scroll container, never the table: giving a `<table>`
+   `display: block; overflow-x: auto` scrolls just as well but drops the
+   table role in Safari/VoiceOver — the exact browser this issue was
+   reported on — so the columns stop being announced as a table.
+
+   Declared at base rather than inside the media query because `auto` paints
+   no scrollbar and reserves no space while the content fits: at ≥641px the
+   admin tables fit their 920px column, so wide viewports render exactly as
+   they did before, and a narrow desktop window gets the same containment
+   for free.
+
+   Note this is a two-axis scroll container, not the x-only box it reads as:
+   per the overflow spec, `overflow-x: auto` forces a `visible` `overflow-y`
+   to compute to `auto` as well. Harmless for a table at auto height with no
+   absolutely-positioned descendants — but anything that has to escape the
+   box (a tooltip, a popover) would clip, so keep those outside it. */
+.table-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+@media (max-width: 640px) {
+  /* ----- sidebar → off-canvas drawer ----- */
+  /* The 264px rail becomes a fixed slide-in drawer. Default state is
+     off-canvas (translateX(-100%)); `.mobile-open` slides it in. The
+     desktop `.collapsed` width toggle is neutralised — on mobile the
+     drawer is driven by transform, never width, so the in-drawer
+     toggle button can't shrink it to zero. */
+  .sb {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: min(84vw, 300px);
+    z-index: 45;
+    transform: translateX(-100%);
+    transition: transform .22s cubic-bezier(.4, 0, .2, 1);
+  }
+  .sb.collapsed {
+    width: min(84vw, 300px);
+    margin-left: 0;
+    overflow: visible;
+  }
+  .sb.mobile-open {
+    transform: translateX(0);
+    box-shadow: var(--shadow-lg);
+  }
+  /* Click-catcher behind the open drawer — same idea as the popover
+     `.backdrop`, sitting just below the drawer (z 44 < 45). Rendered as
+     a real <button> (aria-label "Close menu") so keyboard + assistive-
+     tech users get a focusable dismiss path; the resets below strip the
+     native button chrome so only the scrim shows. */
+  .mobile-nav-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 44;
+    margin: 0;
+    border: 0;
+    padding: 0;
+    appearance: none;
+    -webkit-appearance: none;
+    background: oklch(0 0 0 / 0.4);
+    cursor: pointer;
+  }
+
+  /* ----- compact top bar + hamburger ----- */
+  .mobile-topbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    height: 52px;
+    flex-shrink: 0;
+    padding: 0 8px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .mobile-menu-btn { width: 40px; height: 40px; }
+  .mobile-topbar-brand { display: inline-flex; align-items: center; }
+  /* On mobile the hamburger owns nav-reveal; the desktop-collapse
+     "show sidebar" expand bar is redundant, so hide it. */
+  .main-top { display: none; }
+
+  /* ----- home / greeting ----- */
+  /* Mobile changes the gutters and the greeting's type scale, and
+     nothing else: the empty state stays the vertically centred stack
+     the base rule (`justify-content: center`) makes it, greeting +
+     composer + quick actions moving as one group.
+
+     Deliberately declares NO `justify-content` of its own. Two earlier
+     #467 attempts overrode it — `flex-start` (which stranded the whole
+     stack in the upper third) and then `flex-start` plus an auto top
+     margin on the composer (which split the group, pinning the
+     greeting to the top and the composer to the bottom). Both were
+     rejected on-device; centred is the wanted layout, so the mobile
+     block simply lets the base rule through. */
+  .home { padding: 12px; }
+  .greet { gap: 12px; margin-bottom: 22px; }
+  .greet h1 { font-size: 28px; white-space: normal; }
+
+  /* ----- composer fits a ~390px width ----- */
+  .composer-wrap { max-width: none; }
+  .composer { padding: 12px 12px 8px; }
+  /* Let the control row wrap rather than overflow. When everything fits
+     it stays a single row; when it doesn't, the controls wrap onto a
+     second line — no horizontal overflow either way.
+
+     `.spacer` (`flex: 1`) only pins send to the right in the UNWRAPPED
+     case. Wrapped, it stays on the first line and absorbs the leftover
+     width THERE, so nothing pushes send right on the line it actually
+     lands on — which left-packed send hard against the `+` attach
+     button whenever the MCP picker was present (#571, reported from a
+     real device; measured at 393px as 305px of empty space to send's
+     right). The comment here used to claim the spacer pinned send
+     "same as desktop" unconditionally, which was true only in the case
+     this rule does NOT create.
+
+     `margin-left: auto` fixes the wrapped case without touching the
+     other: per the flexbox main-axis alignment rules an auto margin
+     receives only the free space that flex-grow has not already taken,
+     so on a single line the spacer still takes all of it and send does
+     not move. Auto margins also count as zero when items are collected
+     into lines, so the wrap point is unchanged too.
+
+     NOT `justify-content: flex-end` with `.spacer` dropped: that also
+     right-aligns send, but it right-aligns EVERY line, dragging the `+`
+     attach button off the left edge. Measured, and worse than the bug. */
+  .composer-row { flex-wrap: wrap; gap: 6px; }
+  .composer-row .send { margin-left: auto; }
+  /* 16px textarea avoids iOS Safari's focus auto-zoom. */
+  .composer textarea { font-size: 16px; }
+  /* ≥40px touch targets for the primary composer controls (send +
+     the round attach/mic buttons, both `.cbtn.round`). */
+  .send { width: 40px; height: 40px; }
+  .cbtn.round { width: 40px; height: 40px; }
+  /* ≥40px too — the model picker is a primary composer control. */
+  .model-pick { height: 40px; }
+
+  /* ----- composer popovers: pinned to the composer, not to the trigger -----
+
+     Reported from a real device (#582): the MCP picker's popover was
+     drawn off the LEFT edge — the header read "VERS FOR THIS CHAT". It is
+     the only right-anchored popover in the row, its trigger sits mid-row
+     (right edge ~213px at 393px wide), and `.pop`'s floor is 280px, so it
+     started at roughly -67px.
+
+     Making `.pop-anchor` static hands the popover's containing block up to
+     `.composer-wrap` — the box the composer already fills — and pinning
+     both edges to it with the floor released makes the popover exactly
+     that wide. Both bounds then hold structurally: the left edge is the
+     composer's, the right edge is the composer's, and `.composer-wrap` is
+     inside the viewport by construction (`.bottom-composer` / `.home`
+     gutters). `bottom: calc(100% + 8px)` follows the same containing block
+     and lands the sheet just above the composer instead of just above the
+     pill.
+
+     This is AccountPopover's shape — `left: 0; right: 0; min-width: 0` —
+     which is the one popover in the app that never had this bug, applied
+     to the other three.
+
+     NOT a flip of the right anchor to the left: that fixes the edge that
+     is currently broken and leaves the other one a function of trigger
+     position and content width, so a longer server name, a narrower
+     device or one more control in the row silently re-breaks it — the
+     same pressure that already wraps this row (#571). Pinning both edges
+     makes neither bound depend on either. */
+  .composer-row .pop-anchor { position: static; }
+  .composer-row .pop { left: 0; right: 0; min-width: 0; }
+
+  /* ----- quick actions (already wrap; tighten spacing) ----- */
+  .quick { gap: 8px; margin-top: 16px; }
+
+  /* ----- conversation full-width w/ mobile padding ----- */
+  .convo-inner { padding: 14px 14px 32px; }
+  .bottom-composer { padding: 0 12px 14px; }
+
+  /* ----- standalone safe areas (installable PWA, Tier 2 of #125, #437) -----
+
+     Self-contained sub-block, appended last inside the mobile section so a
+     parallel edit to the rules above (e.g. PR #430's `.home` padding dedup)
+     rebases cleanly.
+
+     index.html sets `viewport-fit=cover`, so an installed standalone window
+     draws edge-to-edge and the insets below are what keep content clear of
+     the notch / Dynamic Island and the home indicator.
+
+     It deliberately does NOT set
+     `apple-mobile-web-app-status-bar-style: black-translucent` (#516/#517).
+     That meta moved the web view's origin to y=0 so it drew *under* the
+     status bar, but iOS never grew the view to compensate — it stayed
+     `screen.height - 59` tall, so the 59px gained at the top was lost at the
+     bottom and the composer stopped 59px short of the screen edge. Measured
+     on device: with the meta, `env(safe-area-inset-top)` read 59px and the
+     viewport sat at 0->793 of an 852px screen; without it, the inset reads 0
+     and the same 793px viewport sits at 59->852, flush. Do not re-add it.
+
+     Every rule is additive — `calc(<existing gutter> + env(...))` — rather
+     than `max(<gutter>, env(...))`. Both clear the unsafe region, but `max()`
+     *replaces* the gutter once the inset exceeds it, leaving content flush
+     against the safe-area edge; additive keeps the layout's own spacing on
+     top of the inset, which is what every other rule in this file assumes.
+
+     `env(safe-area-inset-*)` resolves to 0 on every non-notched device and in
+     every desktop browser, so each `calc()` reduces to exactly the bare pixel
+     value already set above and that rendering is unchanged; the whole block
+     is additionally behind the 640px media query, so desktop never even
+     evaluates it.
+
+     On a notched iOS device the insets can be non-zero in an ordinary Safari
+     tab too, not just in standalone — `viewport-fit=cover` is set
+     unconditionally, so the page extends edge-to-edge there as well. That is
+     intended: content should clear the notch in a landscape Safari tab for
+     the same reason it should in standalone. ----- */
+  .mobile-topbar {
+    height: calc(52px + env(safe-area-inset-top));
+    padding-top: env(safe-area-inset-top);
+    padding-left: calc(8px + env(safe-area-inset-left));
+    padding-right: calc(8px + env(safe-area-inset-right));
+  }
+  /* The drawer is `position: fixed; top: 0; bottom: 0`, so it spans the full
+     screen height including both unsafe strips. It has no base padding of its
+     own, so the bare `env()` here is already the additive form. */
+  .sb {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: env(safe-area-inset-left);
+  }
+  .home {
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+    /* ChatHome's composer lives inside `.home` (not `.bottom-composer`),
+       so this container needs the home-indicator clearance too. */
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+  }
+  .convo-inner {
+    padding-left: calc(14px + env(safe-area-inset-left));
+    padding-right: calc(14px + env(safe-area-inset-right));
+  }
+  /* The one place the inset is NOT additive on the container, and the
+     exception proves the rule above: an additive `padding-bottom` here
+     buys the home-indicator clearance by parking that many pixels of
+     bare canvas *below* the composer's surface. Measured on an
+     installed iOS PWA (393x793, inset 34px): `.bottom-composer` already
+     reached y=793, but `.composer` stopped at y=745, leaving a 48px
+     strip of empty page under the rounded box.
+
+     Where the clearance lives has moved twice, so the current split is
+     deliberate. #508 first re-paid it *inside* the surface
+     (`.bottom-composer .composer { padding-bottom: calc(8px + env(...)) }`),
+     but on device that rendered as 42px of empty grey inside the rounded
+     box — the box read as padded rather than as sitting at the bottom —
+     so #509 dropped it, and `.composer` keeps only its plain mobile `8px`.
+     #510 then drove the container's bottom inset to 0 as well, which was
+     right at the time: the viewport was still mis-positioned and the box
+     stopped 59px short of the screen edge regardless.
+
+     #517 fixed that position, at which point flush read as *too* flush,
+     so #518 restored the inset **here on the container** —
+     `env(safe-area-inset-bottom)`, chosen on device against 0/12/24/34/48px.
+     Net: the gap is below the surface, never inside it. Do not re-pay it
+     inside `.composer`; that is the #509 regression. Side insets are
+     unchanged and still additive. */
+  .bottom-composer {
+    /* Clear the home indicator. Chosen on-device from a live A/B of
+       0 / 12 / 24 / 34 / 48px once #517 fixed the viewport position and the
+       box genuinely reached the screen edge — 34px matches the Claude iOS
+       app. Expressed as the inset itself rather than a flat `34px` so it
+       resolves to 0 on devices with no home indicator instead of parking
+       dead space there. The gap belongs out here rather than inside
+       `.composer`, which keeps its tight 8px so no empty grey band
+       reappears inside the rounded box (#509). */
+    padding-bottom: env(safe-area-inset-bottom);
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+  }
+
+  /* ----- secondary views: gutters, card grids, tables (Tier 3 of #125, #468) -----
+
+     Third self-contained sub-block of the mobile section, appended after the
+     #437 safe-area rules for the same rebase reason they were appended after
+     the #425 rules.
+
+     #425 (Tier 1) deliberately scoped itself to the core chat flow, so the
+     shared view primitives never got a mobile pass and still carried
+     desktop-only geometry at 390px: content ran off the right edge on
+     `/app/admin/users` (the `CHATS` column clipped to `CH`) and
+     `/app/admin/dashboard` (the `7 DAYS` card and `Tool calls` chart sliced
+     off). `.view`, `.view-inner`, `.view-head`, `.grid` and `.art-table` back
+     the Projects, Artifacts and Customize views as well as the four admin
+     ones, so these rules fix every secondary view at once rather than
+     patching admin in isolation.
+
+     Same additive `calc(<gutter> + env(...))` form as the block above —
+     `env(safe-area-inset-*)` is 0 on every non-notched device and in every
+     desktop browser — and the whole sub-block sits behind the 640px query,
+     so desktop never evaluates it. ----- */
+
+  /* 32px desktop side gutters → 14px, matching `.convo-inner`. The bottom
+     inset matters more here than on the chat routes: these views have no
+     `.bottom-composer` beneath them, so in standalone their last row would
+     otherwise sit under the home indicator. */
+  .view-inner {
+    padding: 14px 14px 32px;
+    padding-left: calc(14px + env(safe-area-inset-left));
+    padding-right: calc(14px + env(safe-area-inset-right));
+    padding-bottom: calc(32px + env(safe-area-inset-bottom));
+  }
+
+  /* `repeat(2, 1fr)` never collapsed, so two cards plus the gap always
+     exceeded a 390px viewport. `minmax(0, 1fr)` rather than a bare `1fr`:
+     a grid item's implicit `min-width: auto` lets an over-wide child push
+     the track past the viewport, which is the overflow being fixed here. */
+  .grid { grid-template-columns: minmax(0, 1fr); }
+
+  /* Dashboard composes its rollup grid (3 columns) and chart grid (2) from
+     inline style objects, which no stylesheet rule can override without
+     `!important`. Overriding rather than lifting those objects into CSS is
+     the narrower change: desktop keeps rendering from the untouched inline
+     styles — nothing to verify — and the mobile collapse stays here with the
+     rest of the mobile layout. `minmax(0, 1fr)` matters especially for the
+     charts: a Recharts SVG still holding its pre-resize pixel width would
+     otherwise widen the track and take the page with it. */
+  .admin-grid { grid-template-columns: minmax(0, 1fr) !important; }
+
+  /* `minmax(0, 1fr)` caps the track, but a child can still paint outside the
+     box it was given — and a `<svg>` carrying an explicit pre-resize width is
+     exactly that child. Clipping it at the card edge keeps the stale frame's
+     spill off the page; Recharts re-measures and repaints at the container's
+     real width immediately afterwards. Cards are auto-height, so the
+     shorthand's vertical clip has nothing to cut. */
+  .admin-grid > * { overflow: hidden; }
+
+  /* Six columns of user data don't fit 390px however they're sized, so the
+     table scrolls inside `.table-scroll` (base rule above) and the page
+     doesn't. `width: max-content` stops `width: 100%` squeezing the columns
+     down to their min-content wrap — the squeeze is what clipped the `CHATS`
+     header — while `min-width: 100%` keeps a narrow table filling its card. */
+  .table-scroll .art-table { width: max-content; min-width: 100%; }
+}
+
+/* ============================================================
+   WIDE-VIEWPORT STANDALONE SAFE AREAS (installable PWA, #437)
+
+   Complement to the ≤640px block above, deliberately gated on
+   `min-width: 641px` so the two can never overlap or override each
+   other regardless of source order.
+
+   `viewport-fit=cover` is set unconditionally in index.html, so it
+   applies at every width — but a notched iPhone in *landscape* is
+   ~844px wide and therefore renders the desktop layout, where the
+   mobile block is inactive. Without these rules the sidebar rail would
+   sit under the notch and the composer over the home indicator in
+   landscape standalone. Modern iPads have no notch but do report a
+   bottom inset for the home indicator, so they benefit too.
+
+   Same additive form and same collapse property as the mobile block:
+   `env(safe-area-inset-*)` is 0 on every non-notched device and in every
+   desktop browser, so each `calc()` reduces to exactly the base pixel
+   value and desktop computes byte-identical padding. On a notched iOS
+   device the insets can be non-zero in a Safari tab as well as in
+   standalone, which is the intended behaviour — landscape is exactly the
+   case this block exists for.
+
+   Vertical top inset is deliberately omitted: iOS reports 0 at the top
+   in landscape (the notch is a side inset there), and no ≥641px device
+   reports a top inset in portrait.
+   ============================================================ */
+
+@media (min-width: 641px) {
+  /* No base padding of its own, so the bare `env()` is already additive. */
+  .sb {
+    padding-left: env(safe-area-inset-left);
+  }
+  .home {
+    padding-left: calc(24px + env(safe-area-inset-left));
+    padding-right: calc(24px + env(safe-area-inset-right));
+    padding-bottom: calc(24px + env(safe-area-inset-bottom));
+  }
+  .convo-inner {
+    padding-left: calc(24px + env(safe-area-inset-left));
+    padding-right: calc(24px + env(safe-area-inset-right));
+  }
+  .bottom-composer {
+    padding-bottom: calc(18px + env(safe-area-inset-bottom));
+    padding-left: calc(24px + env(safe-area-inset-left));
+    padding-right: calc(24px + env(safe-area-inset-right));
+  }
+}
+
+/* ============================================================
+   STANDALONE VIEWPORT CORRECTION (#467, reopened)
+
+   `.stage` at the top of this file sizes itself three ways —
+   `position: fixed; inset: 0`, `height: 100vh`, `height: 100dvh` — and
+   all three resolve against the SAME box: the layout viewport. A fixed
+   element's containing block *is* the layout viewport, and the viewport
+   units resolve against it too. So when iOS reports a layout viewport
+   shorter than the window the installed PWA actually fills, every one of
+   those declarations is short by the same amount. That is why removing
+   the height (pre-#467) and adding `100dvh` (#471) produced the
+   identical dead strip below the composer: they are two spellings of one
+   measurement, and the measurement is what is wrong.
+
+   `ui/src/lib/appViewport.js` measures the disagreement
+   (`window.innerHeight` vs `documentElement.clientHeight` — see that
+   module for why `innerHeight` is the trustworthy one on iOS) and
+   publishes the true height as `--app-vh` ONLY when the layout viewport
+   is measurably shorter. The rule below is what consumes it.
+
+   Deliberately NOT inside a width media query: an installed PWA on an
+   iPad renders the ≥641px layout and would be equally affected. The
+   width gate would be the wrong axis — the correct gate is the measured
+   shortfall, which is where it lives.
+
+   Desktop and mobile-Safari rendering are untouched by construction, not
+   by promise. The attribute selector is what makes that true: on any
+   browser where the two heights agree (every desktop engine) nothing is
+   published, `html[data-app-vh]` never matches, and `.stage` keeps the
+   original `100vh` / `100dvh` cascade byte-for-byte. In mobile Safari
+   `innerHeight` is the *smaller* visual viewport, so the grow-only
+   comparison in appViewport.js declines to publish there as well.
+   ============================================================ */
+
+html[data-app-vh] .stage { height: var(--app-vh); }
