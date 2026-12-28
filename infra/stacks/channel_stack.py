@@ -1593,11 +1593,25 @@ class ChannelStack(cdk.Stack):
             ],
         )
 
+        # Redact the two headers that carry credentials. Without this every
+        # logged /api/* request records the bearer access JWT and every
+        # /auth/* request the channel_refresh session cookie, kept for the
+        # log group's retention. WAF matches SingleHeader names
+        # case-insensitively; a redacted header's value is logged as
+        # "REDACTED".
         wafv2.CfnLoggingConfiguration(
             self,
             "WafLogging",
             log_destination_configs=[waf_log_group.log_group_arn],
             resource_arn=web_acl.attr_arn,
+            redacted_fields=[
+                wafv2.CfnLoggingConfiguration.FieldToMatchProperty(
+                    single_header={"Name": "authorization"}
+                ),
+                wafv2.CfnLoggingConfiguration.FieldToMatchProperty(
+                    single_header={"Name": "cookie"}
+                ),
+            ],
         )
 
         web_acl_arn = web_acl.attr_arn
