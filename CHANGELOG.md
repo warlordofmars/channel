@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.1.3 — 2026-12-28
+
+Stops the firewall log from keeping sign-in credentials, and finishes
+the automatic back-merge.
+
+### Fixed
+
+- **The firewall log no longer records credentials.** The WAF logging
+  configuration redacted nothing. Every `/api/*` request was logged with
+  its full bearer access token, and every `/auth/*` request with its
+  `channel_refresh` session cookie, for the log group's 30-day
+  retention. The `authorization` and `cookie` headers are now redacted,
+  and a stack test holds that in place. Logs written before this
+  release age out normally (#641, #644).
+- **The back-merge PR merges itself.** v0.1.2's back-merge job opened
+  its pull request but could not merge it. GitHub refuses to enable
+  auto-merge on a pull request that can already merge, and the
+  back-merge always can: its head is the release commit, whose required
+  checks have already passed. `inv back-merge` now waits for GitHub's
+  merge state, merges directly when the required checks are satisfied,
+  queues auto-merge only while they are pending, and otherwise fails
+  with a clear reason. Before merging it confirms the pull request is
+  this repository's `main` → `development` at the `origin/main` commit
+  it resolved, and pins that commit for the merge (#643, #645).
+
 ## v0.1.2 — 2026-12-27
 
 Finishes the release pipeline, so a merge to `main` now runs from tag
