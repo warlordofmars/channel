@@ -22,6 +22,7 @@ Usage:
     uv run inv test-combined-coverage      # unit+integration combined 100% gate (matches CI; requires DynamoDB Local)
 """
 
+import json
 import os
 import re
 import shlex
@@ -968,6 +969,9 @@ def back_merge(ctx):
     if ahead == "0":
         print("main and development are already in sync — nothing to back-merge")
         return
+    main_sha = ctx.run("git rev-parse origin/main", hide=True, warn=True).stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", main_sha):
+        raise Exit(f"Could not resolve origin/main to a commit (got {main_sha!r})", code=1)
 
     # Check if a PR already exists. Same-repository PRs only: `--head main`
     # matches by branch NAME, so in this public repo a fork's `main` → our
@@ -989,8 +993,8 @@ def back_merge(ctx):
     # (v0.1.0 and v0.1.1: GITHUB_TOKEN was refused with "GitHub Actions is
     # not permitted to create or approve pull requests").
     if existing:
-        print(f"Back-merge PR #{existing} already open — enabling auto-merge")
-        _enable_back_merge_auto_merge(ctx, existing)
+        print(f"Back-merge PR #{existing} already open")
+        _merge_back_merge_pr(ctx, existing, main_sha)
         return
 
     result = ctx.run(
@@ -1012,17 +1016,79 @@ def back_merge(ctx):
         )
     pr_url = result.stdout.strip().splitlines()[-1]
     print(f"PR created: {pr_url}")
-    _enable_back_merge_auto_merge(ctx, pr_url)
+    _merge_back_merge_pr(ctx, pr_url, main_sha)
 
 
-def _enable_back_merge_auto_merge(ctx, pr):
-    """Arm merge-commit auto-merge on the back-merge PR, or fail the task."""
-    result = ctx.run(f"gh pr merge '{pr}' --auto --merge", warn=True)
-    if not result.ok:
+# GitHub `mergeStateStatus` values in which the required checks are already
+# satisfied, so the PR can merge right now. GitHub refuses to ENABLE
+# auto-merge on such a PR ("Pull request is in unstable status"), and that
+# is the normal case here: the head is the release commit, whose required
+# checks already passed in the release run, while that run's non-required
+# jobs are still going (UNSTABLE). This broke the v0.1.2 back-merge.
+_BACK_MERGE_NOW_STATES = frozenset({"CLEAN", "UNSTABLE", "HAS_HOOKS"})
+# GitHub computes mergeability asynchronously; a fresh PR reads UNKNOWN.
+_BACK_MERGE_STATE_POLLS = 12
+_BACK_MERGE_STATE_POLL_SECONDS = 5
+
+
+def _merge_back_merge_pr(ctx, pr, main_sha):
+    """Merge the back-merge PR now if it can merge, else arm auto-merge; fail otherwise.
+
+    The PR is merged with a write-scoped token, so it is first checked to be
+    exactly the back-merge: this repository's own `main` (never a fork),
+    into `development`, at the `origin/main` commit this task resolved.
+    `--match-head-commit` pins that commit, so the head cannot change
+    between the check and the merge.
+    """
+    state = "UNKNOWN"
+    for attempt in range(_BACK_MERGE_STATE_POLLS):
+        view = ctx.run(
+            f"gh pr view '{pr}' --json"
+            " mergeStateStatus,isCrossRepository,headRefName,baseRefName,headRefOid",
+            hide=True,
+            warn=True,
+        )
+        if not view.ok:
+            raise Exit(f"Could not read back-merge PR {pr}: {view.stderr.strip()}", code=1)
+        info = json.loads(view.stdout)
+        identity = (
+            info.get("isCrossRepository"),
+            info.get("headRefName"),
+            info.get("baseRefName"),
+            info.get("headRefOid"),
+        )
+        if identity != (False, "main", "development", main_sha):
+            raise Exit(
+                f"Refusing to merge PR {pr}: it is not this repository's main → development "
+                f"at {main_sha} (isCrossRepository, head, base, head commit = {identity})",
+                code=1,
+            )
+        state = info.get("mergeStateStatus") or "UNKNOWN"
+        if state != "UNKNOWN":
+            break
+        if attempt < _BACK_MERGE_STATE_POLLS - 1:
+            time.sleep(_BACK_MERGE_STATE_POLL_SECONDS)
+
+    pin = f"--match-head-commit {main_sha}"
+    if state in _BACK_MERGE_NOW_STATES:
+        command, action = f"gh pr merge '{pr}' --merge {pin}", "merge"
+    elif state == "BLOCKED":
+        # Required checks still pending: let GitHub merge when they pass.
+        command, action = f"gh pr merge '{pr}' --auto --merge {pin}", "enable auto-merge on"
+    else:
+        # BEHIND / DIRTY / still UNKNOWN. The head is `main`, so the PR cannot
+        # be brought up to date from here without pushing to `main`.
         raise Exit(
-            f"Could not enable auto-merge on back-merge PR {pr}: {result.stderr.strip()}",
+            f"Back-merge PR {pr} cannot merge automatically (mergeStateStatus={state}). "
+            "BEHIND means development moved after the release branch was cut; DIRTY means "
+            "conflicts. Resolve it by hand.",
             code=1,
         )
+
+    result = ctx.run(command, warn=True)
+    if not result.ok:
+        raise Exit(f"Could not {action} back-merge PR {pr}: {result.stderr.strip()}", code=1)
+    print(f"Back-merge PR {pr}: {action} succeeded (mergeStateStatus was {state})")
 
 
 # ── Hooks ─────────────────────────────────────────────────────────────────────
