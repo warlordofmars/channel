@@ -832,7 +832,15 @@ jobs:
         id: cdk
         run: |
           CDK_ENV="${{ steps.env.outputs.cdk_env }}"
-          STACK="ChannelStack$([[ "$CDK_ENV" == "dev" ]] && echo "-dev")"
+          # An explicit if/else, never `STACK="…$([[ … ]] && echo …)"`: for
+          # prod the test is false, the substitution exits 1, the assignment
+          # inherits that status, and `bash -e` kills the step with no output
+          # (#630). Only the main path was affected, so dev never showed it.
+          if [[ "$CDK_ENV" == "dev" ]]; then
+            STACK="ChannelStack-dev"
+          else
+            STACK="ChannelStack"
+          fi
           BUCKET=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='UpdatesBucketName'].OutputValue" --output text)
           DIST=$(aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks[0].Outputs[?OutputKey=='UpdatesDistributionId'].OutputValue" --output text)
           echo "bucket=$BUCKET" >> "$GITHUB_OUTPUT"
