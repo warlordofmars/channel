@@ -969,12 +969,20 @@ def back_merge(ctx):
         print("main and development are already in sync — nothing to back-merge")
         return
 
-    # Check if a PR already exists.
-    existing = ctx.run(
-        "gh pr list --base development --head main --state open --json number --jq '.[0].number'",
+    # Check if a PR already exists. Same-repository PRs only: `--head main`
+    # matches by branch NAME, so in this public repo a fork's `main` → our
+    # `development` PR would match too, and arming auto-merge on it with
+    # the job's write-scoped token would merge outside code.
+    lookup = ctx.run(
+        "gh pr list --base development --head main --state open"
+        " --json number,isCrossRepository"
+        " --jq '[.[] | select(.isCrossRepository == false)][0].number // empty'",
         hide=True,
         warn=True,
-    ).stdout.strip()
+    )
+    if not lookup.ok:
+        raise Exit(f"Could not list open back-merge PRs: {lookup.stderr.strip()}", code=1)
+    existing = lookup.stdout.strip()
     # Every failure below raises Exit(1). This task used to print and
     # return 0, and the CI step after it reads "no back-merge PR open" as
     # "already in sync", so a back-merge that never happened went green
