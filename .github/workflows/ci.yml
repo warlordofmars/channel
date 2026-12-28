@@ -1298,8 +1298,14 @@ jobs:
             git push origin "$TAG"
           fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists — skipping release creation"
+          # "Already released" means PUBLISHED. Release Drafter keeps one
+          # rolling draft named after the next version (release-drafter.yml
+          # `name-template: v$RESOLVED_VERSION`), and `gh release view`
+          # resolves drafts by tag, so a bare existence check skipped every
+          # release after v0.1.0 and left it a draft (#635). Empty = none.
+          IS_DRAFT=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [ "$IS_DRAFT" = "false" ]; then
+            echo "Release $TAG already published — skipping release creation"
             exit 0
           fi
 
@@ -1307,6 +1313,20 @@ jobs:
           # back to auto-generated notes if no section exists yet (e.g. an
           # automated release for a version that wasn't pre-curated).
           uv run --locked --no-sync --no-build python scripts/extract_changelog.py "$VERSION" > release-notes.md
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            # Promote the draft in place rather than delete + recreate, so
+            # nothing already attached to it is lost. Without a curated
+            # section, keep Release Drafter's body as the notes.
+            echo "Promoting Release Drafter's draft $TAG to a published release"
+            if [ -s release-notes.md ]; then
+              gh release edit "$TAG" --title "$TAG" --notes-file release-notes.md --draft=false --latest
+            else
+              gh release edit "$TAG" --title "$TAG" --draft=false --latest
+            fi
+            exit 0
+          fi
+
           if [ -s release-notes.md ]; then
             echo "Using curated CHANGELOG.md section as release body"
             gh release create "$TAG" --title "$TAG" --notes-file release-notes.md
