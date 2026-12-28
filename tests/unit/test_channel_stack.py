@@ -1967,3 +1967,32 @@ def test_deploy_task_reads_the_origin_secret_path_this_stack_creates(env, reques
         for param in template.find_resources("AWS::SSM::Parameter").values()
     }
     assert tasks._ssm_param_path("origin-verify-secret", env) in names
+
+
+# ----------------------------------------------------------------
+# WAF logging redaction — credentials must never reach the WAF log group
+# ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("env", ["prod", "dev"])
+def test_waf_logging_redacts_authorization_and_cookie_headers(env, request):
+    """The WAF log group must not record the credentials a request carries.
+
+    ``Authorization`` carries the bearer access JWT on every ``/api/*``
+    request and ``Cookie`` carries the ``channel_refresh`` session cookie on
+    ``/auth/*`` requests. Unredacted, both are written to the log group in
+    full for its whole retention window.
+    """
+    template = request.getfixturevalue(f"{env}_template")
+    configs = template.find_resources("AWS::WAFv2::LoggingConfiguration")
+    assert len(configs) == 1, f"expected exactly one WAF logging config, got {list(configs)}"
+    config = next(iter(configs.values()))
+
+    redacted = {
+        field["SingleHeader"]["Name"].lower()
+        for field in config["Properties"].get("RedactedFields", [])
+        if "SingleHeader" in field
+    }
+    assert {"authorization", "cookie"} <= redacted, (
+        f"WAF logging must redact the authorization and cookie headers; redacts {redacted}"
+    )
