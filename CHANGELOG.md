@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.1.2 — 2026-12-27
+
+Finishes the release pipeline, so a merge to `main` now runs from tag
+to back-merge with no hand-fixes. The app and the infrastructure are
+unchanged.
+
+### Fixed
+
+- **Releases are published, not left as drafts.** Release Drafter
+  keeps one rolling draft named after the next version, and the Release
+  job's "already released?" check matched it. So v0.1.1 was skipped,
+  stayed a draft, and was never marked latest. The job now skips only
+  when a *published* release exists. If it finds Release Drafter's
+  draft, it promotes it in place with the curated CHANGELOG notes and
+  marks it latest (#635, #636).
+- **The back-merge happens or fails loudly.** GitHub Actions was not
+  allowed to open pull requests here, and `inv back-merge` swallowed
+  the refusal. The next step then reported "already in sync", so the
+  v0.1.0 and v0.1.1 back-merges went green without happening. The task
+  now exits non-zero when it cannot open the PR or enable auto-merge.
+  Actions may now open pull requests in this repository (#637, #638).
+
+### Meta
+
+- **The back-merge only ever picks up this repository's own `main`.**
+  The back-merge lookup matched the head branch by name, so in this
+  public repository a fork's `main` → `development` pull request would
+  have been taken for the back-merge and armed for auto-merge. Both
+  the task and the CI conflict check now ignore pull requests from
+  forks (#637, #638).
+
 ## v0.1.1 — 2026-12-27
 
 Ships the desktop installers that v0.1.0 was meant to carry. Nothing in
