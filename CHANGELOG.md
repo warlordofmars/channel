@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.1.1 — 2026-12-27
+
+Ships the desktop installers that v0.1.0 was meant to carry. Nothing in
+the app or the infrastructure changes.
+
+### Fixed
+
+- **Production releases now publish the desktop installers.** On
+  `main`, the `Publish desktop (macOS)` job died in its first real step
+  without printing anything. The stack-name line,
+  `STACK="ChannelStack$([[ "$CDK_ENV" == "dev" ]] && echo "-dev")"`,
+  exits 1 when the test is false, and the step runs under `bash -e`.
+  The `development` path never hit it, so the bug surfaced only on the
+  first `main` run. v0.1.0 went out with no dmg, exe, AppImage, deb or
+  rpm, and the marketing Download links, which point at the latest
+  release, returned 404. The line is now an explicit `if`/`else`. This
+  release also brings up the prod auto-update feed under
+  `/updates/latest/` (#630, #631).
+
 ## v0.1.0 — 2026-12-27
 
 First production release, served at `channel.warlordofmars.net`. It covers
