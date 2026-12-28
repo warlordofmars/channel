@@ -975,9 +975,14 @@ def back_merge(ctx):
         hide=True,
         warn=True,
     ).stdout.strip()
+    # Every failure below raises Exit(1). This task used to print and
+    # return 0, and the CI step after it reads "no back-merge PR open" as
+    # "already in sync", so a back-merge that never happened went green
+    # (v0.1.0 and v0.1.1: GITHUB_TOKEN was refused with "GitHub Actions is
+    # not permitted to create or approve pull requests").
     if existing:
         print(f"Back-merge PR #{existing} already open — enabling auto-merge")
-        ctx.run(f"gh pr merge '{existing}' --auto --merge", warn=True)
+        _enable_back_merge_auto_merge(ctx, existing)
         return
 
     result = ctx.run(
@@ -988,12 +993,28 @@ def back_merge(ctx):
         " --body 'Back-merge after prod release. Merge using **merge commit** (not squash).'",
         warn=True,
     )
-    if result.ok:
-        pr_url = result.stdout.strip().splitlines()[-1]
-        print(f"PR created: {pr_url}")
-        ctx.run(f"gh pr merge '{pr_url}' --auto --merge", warn=True)
-    else:
-        print(f"gh pr create failed: {result.stderr.strip()}")
+    if not result.ok:
+        raise Exit(
+            f"gh pr create failed: {result.stderr.strip()}\n"
+            "main has commits development lacks, so the back-merge PR is required. If the "
+            "error says GitHub Actions may not create pull requests, enable 'Allow GitHub "
+            "Actions to create and approve pull requests' (Settings → Actions → General), "
+            "or open it by hand: gh pr create --base development --head main",
+            code=1,
+        )
+    pr_url = result.stdout.strip().splitlines()[-1]
+    print(f"PR created: {pr_url}")
+    _enable_back_merge_auto_merge(ctx, pr_url)
+
+
+def _enable_back_merge_auto_merge(ctx, pr):
+    """Arm merge-commit auto-merge on the back-merge PR, or fail the task."""
+    result = ctx.run(f"gh pr merge '{pr}' --auto --merge", warn=True)
+    if not result.ok:
+        raise Exit(
+            f"Could not enable auto-merge on back-merge PR {pr}: {result.stderr.strip()}",
+            code=1,
+        )
 
 
 # ── Hooks ─────────────────────────────────────────────────────────────────────
