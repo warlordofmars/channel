@@ -36,3 +36,4 @@ What are the trade-offs, follow-on work, or constraints this decision creates?
 | [0009](0009-unified-context-budget.md) | Unified context budget across history, recall, attachments, and tool results | Accepted |
 | [0010](0010-electron-release-pipeline.md) | Electron desktop release pipeline + macOS signing | Accepted |
 | [0011](0011-context-trust-boundary.md) | Trust classes at prompt-assembly seams | Accepted |
+| [0012](0012-partner-app-ask.md) | Answering a partner app's questions — trust classes for the ask path | Accepted |
