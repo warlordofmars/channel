@@ -1,6 +1,6 @@
 # Alarm delivery
 
-The stack creates 15 CloudWatch alarms and one SNS topic
+The stack creates 16 CloudWatch alarms and one SNS topic
 (`AlarmTopic`) for them to publish to. An alarm that fires into a topic
 with no subscriber notifies nobody, so alarm *delivery* is a separate
 thing from alarm *correctness* and has its own control.
@@ -193,3 +193,34 @@ What to do:
 An occurrence in `dev` notifies nobody by design (see the posture
 above). It is still visible as a CloudWatch alarm-state change on the
 dev stack.
+
+## `Channel-prod-PartnerAskSwapClientInvalid` — the partner refused Channel's secret
+
+Added in #661, with the partner ask route. It fires on a **single
+occurrence**, like the alarm above, and for the same reason: the metric
+is sparse by design, and one occurrence is the whole event.
+
+It means the partner app answered Channel's swap with `client_invalid`
+(contract v1 §3, `docs/contracts/partner-ask-v1.md`). The shared secret
+Channel sent is missing or is not the one the partner issued. From that
+point **every** partner question fails as `unavailable`, so the app's
+users see "try again later" with no further detail.
+
+What to do:
+
+1. **Check the environment's partner-ask setting.** That is the
+   SecureString `/channel/partner-ask` in prod (`/channel/<env>/partner-ask`
+   elsewhere). Compare its `shared_secret` with the one the partner's
+   settings screen shows. Never print either value: compare them as
+   "match / don't match".
+2. **If the partner rotated its secret**, paste the new one into the
+   setting. The ask function reads it again within a minute, with no
+   deploy.
+3. **To stop the path while you look**, set `"enabled": false` in the
+   setting (keep `app_origin`, so the partner's browser can still read the
+   `ask_off` answer), or turn the feature off on the partner's side.
+   Either takes effect within a minute.
+
+The counter carries no dimensions: the only cuts available, the person's
+opaque id and the pass `jti`, are unbounded. The ask function's log
+(`/aws/lambda/<AskFunction>`) holds the refused swap's `jti` and time.

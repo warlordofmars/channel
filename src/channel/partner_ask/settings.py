@@ -31,6 +31,14 @@ or any field out of shape, means off: :func:`load_partner_settings`
 returns ``None`` and logs the *reason*, never a value. Channel still
 starts, and the ask route answers ``ask_off``.
 
+**The browser origin outlives the switch** (#661). The ask route must
+answer ``ask_off`` in a form the partner's browser can read, which needs
+the one ``Access-Control-Allow-Origin``. :func:`load_partner_state` so
+returns the entry's ``app_origin`` whenever that field alone is valid,
+even when the path is off: switched off with ``"enabled": false``, or off
+because another field is broken. ``settings`` is still ``None`` whenever
+the path is off.
+
 The result, including an off result, is cached for 60 seconds, so a
 change to the parameter takes effect within a minute without a deploy.
 
@@ -64,7 +72,7 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
 # Indirection so tests can move time without sleeping.
 _clock: Callable[[], float] = time.monotonic
 
-_cache: tuple[float, PartnerSettings | None] | None = None
+_cache: tuple[float, PartnerState] | None = None
 
 
 @dataclass(frozen=True)
@@ -87,6 +95,21 @@ class PartnerSettings:
     @property
     def mcp_url(self) -> str:
         return f"{self.issuer}/mcp/ask"
+
+
+@dataclass(frozen=True)
+class PartnerState:
+    """The path's settings, or ``None`` when off, and the browser origin to answer.
+
+    ``app_origin`` is set whenever the entry holds a valid one, on or off,
+    so even an ``ask_off`` answer reaches the partner's browser readably.
+    """
+
+    settings: PartnerSettings | None
+    app_origin: str | None
+
+
+_NOTHING = PartnerState(settings=None, app_origin=None)
 
 
 class _Off(Exception):
@@ -176,7 +199,7 @@ def _secret(value: Any) -> str:
     return value
 
 
-def _parse(raw: str) -> PartnerSettings:
+def _object(raw: str) -> dict[str, Any]:
     if raw.strip() == PLACEHOLDER_VALUE:
         raise _Off("the parameter still holds its placeholder")
     try:
@@ -185,6 +208,10 @@ def _parse(raw: str) -> PartnerSettings:
         raise _Off("the value is not JSON") from None
     if not isinstance(data, dict):
         raise _Off("the value is not a JSON object")
+    return data
+
+
+def _settings(data: dict[str, Any]) -> PartnerSettings:
     if data.get("enabled") is not True:
         raise _Off("enabled is not true")
     return PartnerSettings(
@@ -195,12 +222,30 @@ def _parse(raw: str) -> PartnerSettings:
     )
 
 
-def _read() -> PartnerSettings | None:
+def _parse(raw: str) -> PartnerState:
+    try:
+        data = _object(raw)
+    except _Off as off:
+        logger.warning("partner ask off: %s", off.reason)
+        return _NOTHING
+    try:
+        origin: str | None = _origin(data.get("app_origin"), "app_origin")
+    except _Off:
+        origin = None
+    try:
+        settings = _settings(data)
+    except _Off as off:
+        logger.warning("partner ask off: %s", off.reason)
+        return PartnerState(settings=None, app_origin=origin)
+    return PartnerState(settings=settings, app_origin=settings.app_origin)
+
+
+def _read() -> PartnerState:
     raw = os.environ.get(SETTINGS_ENV)
     if raw is None:
         param = os.environ.get(PARAM_ENV)
         if not param:
-            return None
+            return _NOTHING
         try:
             raw = _ssm_param(param)
         except Exception as exc:
@@ -208,20 +253,21 @@ def _read() -> PartnerSettings | None:
             logger.warning(
                 "partner ask off: settings parameter unreadable (%s)", type(exc).__name__
             )
-            return None
-    try:
-        return _parse(raw)
-    except _Off as off:
-        logger.warning("partner ask off: %s", off.reason)
-        return None
+            return _NOTHING
+    return _parse(raw)
 
 
-def load_partner_settings() -> PartnerSettings | None:
-    """The current settings, or ``None`` when the partner ask path is off."""
+def load_partner_state() -> PartnerState:
+    """The current settings and browser origin, cached for 60 seconds."""
     global _cache
     now = _clock()
     if _cache is not None and now - _cache[0] < _CACHE_TTL_SECONDS:
         return _cache[1]
-    value = _read()
-    _cache = (now, value)
-    return value
+    state = _read()
+    _cache = (now, state)
+    return state
+
+
+def load_partner_settings() -> PartnerSettings | None:
+    """The current settings, or ``None`` when the partner ask path is off."""
+    return load_partner_state().settings

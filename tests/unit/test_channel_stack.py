@@ -1996,3 +1996,137 @@ def test_waf_logging_redacts_authorization_and_cookie_headers(env, request):
     assert {"authorization", "cookie"} <= redacted, (
         f"WAF logging must redact the authorization and cookie headers; redacts {redacted}"
     )
+
+
+# ---------------------------------------------------------------------------
+# Partner ask function (#661, ADR-0012 §4, contract v1 §6/§9)
+# ---------------------------------------------------------------------------
+
+
+def _resource(template: assertions.Template, rtype: str, needle: str) -> tuple[str, dict]:
+    found = {k: v for k, v in template.find_resources(rtype).items() if needle in k}
+    assert len(found) == 1, f"expected one {rtype} matching {needle}, got {list(found)}"
+    return next(iter(found.items()))
+
+
+def _ask_role_statements(template: assertions.Template) -> list[dict]:
+    role_id, _ = _resource(template, "AWS::IAM::Role", "AskLambdaRole")
+    statements: list[dict] = []
+    for policy in template.find_resources("AWS::IAM::Policy").values():
+        roles = policy["Properties"].get("Roles", [])
+        if {"Ref": role_id} in roles:
+            statements.extend(policy["Properties"]["PolicyDocument"]["Statement"])
+    return statements
+
+
+@pytest.mark.parametrize("env", ["dev", "prod"])
+def test_ask_function_runs_the_ask_app_with_its_limits(env, dev_template, prod_template):
+    template = dev_template if env == "dev" else prod_template
+    _, fn = _resource(template, "AWS::Lambda::Function", "AskFunction")
+    props = fn["Properties"]
+    env_vars = props["Environment"]["Variables"]
+    assert env_vars["CHANNEL_ASGI_APP"] == "channel.partner_ask.app:app"
+    assert env_vars["AWS_LWA_INVOKE_MODE"] == "response_stream"
+    expected_param = "/channel/partner-ask" if env == "prod" else "/channel/dev/partner-ask"
+    assert env_vars["CHANNEL_PARTNER_ASK_PARAM"] == expected_param
+    assert "CHANNEL_ORIGIN_VERIFY_PARAM" in env_vars
+    # Least privilege extends to configuration: none of the chat API's
+    # table, JWT, Google or debug settings reach this function.
+    for name in (
+        "CHANNEL_TABLE_NAME",
+        "CHANNEL_JWT_SECRET_PARAM",
+        "GOOGLE_CLIENT_SECRET_PARAM",
+        "CHANNEL_ENABLE_DEBUG_ENDPOINTS",
+        "CHANNEL_BYPASS_GOOGLE_AUTH",
+    ):
+        assert name not in env_vars
+    assert props["Timeout"] == 150
+    assert props["ReservedConcurrentExecutions"] == 3
+    assert props["Handler"] == "run.sh"
+    assert "TracingConfig" not in props
+
+
+def test_ask_role_reads_its_two_parameters_and_nothing_else(dev_template):
+    """Exactly the partner-ask and origin-verify parameters, and basic logging.
+
+    Resources are compared as a whole, not searched for forbidden words: a
+    grant on another parameter appears as a logical-id ``Ref`` (for example
+    ``JwtSecret...``), which no substring check of a path would catch.
+    """
+    _, role = _resource(dev_template, "AWS::IAM::Role", "AskLambdaRole")
+    managed = role["Properties"].get("ManagedPolicyArns", [])
+    assert len(managed) == 1
+    assert "service-role/AWSLambdaBasicExecutionRole" in json.dumps(managed[0])
+    statements = _ask_role_statements(dev_template)
+    assert len(statements) == 2
+    granted = sorted(json.dumps(st["Resource"], sort_keys=True) for st in statements)
+    assert len(granted) == 2
+    assert any("parameter/channel/dev/partner-ask" in r for r in granted)
+    assert any('"Ref": "OriginVerifySecret' in r for r in granted)
+    actions: set[str] = set()
+    for st in statements:
+        acts = st["Action"]
+        actions.update([acts] if isinstance(acts, str) else acts)
+    assert actions <= {
+        "ssm:DescribeParameters",
+        "ssm:GetParameters",
+        "ssm:GetParameter",
+        "ssm:GetParameterHistory",
+    }, actions
+    resources = json.dumps([st["Resource"] for st in statements])
+    assert "partner-ask" in resources
+    assert "OriginVerifySecret" in resources
+    for forbidden in ("dynamodb", "kms", "s3", "bedrock", "jwt-secret", "agentcore"):
+        assert forbidden not in resources.lower()
+
+
+def test_ask_function_url_has_no_cors_block(dev_template):
+    fn_id, _ = _resource(dev_template, "AWS::Lambda::Function", "AskFunction")
+    urls = [
+        u
+        for u in dev_template.find_resources("AWS::Lambda::Url").values()
+        if u["Properties"]["TargetFunctionArn"] == {"Fn::GetAtt": [fn_id, "Arn"]}
+    ]
+    assert len(urls) == 1
+    props = urls[0]["Properties"]
+    assert props["AuthType"] == "NONE"
+    assert props["InvokeMode"] == "RESPONSE_STREAM"
+    assert "Cors" not in props
+
+
+def test_api_ask_behaviour_comes_before_api_star_and_forwards_origin(dev_template):
+    _, dist = _resource(dev_template, "AWS::CloudFront::Distribution", "UiDistribution")
+    config = dist["Properties"]["DistributionConfig"]
+    patterns = [b["PathPattern"] for b in config["CacheBehaviors"]]
+    assert patterns.index("/api/ask") < patterns.index("/api/*")
+    ask = next(b for b in config["CacheBehaviors"] if b["PathPattern"] == "/api/ask")
+    api = next(b for b in config["CacheBehaviors"] if b["PathPattern"] == "/api/*")
+    assert ask["TargetOriginId"] != api["TargetOriginId"]
+    assert "OPTIONS" in ask["AllowedMethods"] and "POST" in ask["AllowedMethods"]
+    # CACHING_DISABLED and ALL_VIEWER_EXCEPT_HOST_HEADER are managed
+    # policies with fixed ids; the latter forwards ``Origin``.
+    assert ask["CachePolicyId"] == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    assert ask["OriginRequestPolicyId"] == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    origin = next(o for o in config["Origins"] if o["Id"] == ask["TargetOriginId"])
+    headers = {h["HeaderName"] for h in origin["OriginCustomHeaders"]}
+    assert headers == {"X-Origin-Verify"}
+
+
+def test_ask_has_its_own_log_group(dev_template):
+    fn_id, _ = _resource(dev_template, "AWS::Lambda::Function", "AskFunction")
+    _, group = _resource(dev_template, "AWS::Logs::LogGroup", "AskLogGroup")
+    assert group["Properties"]["RetentionInDays"] == 30
+    assert fn_id in json.dumps(group["Properties"]["LogGroupName"])
+
+
+@pytest.mark.parametrize("env", ["dev", "prod"])
+def test_partner_secret_refusal_is_alarmed(env, dev_template, prod_template):
+    template = dev_template if env == "dev" else prod_template
+    alarm = _alarms(template)[f"Channel-{env}-PartnerAskSwapClientInvalid"]
+    assert _channel_metric_names(alarm) == {"PartnerAskSwapClientInvalid"}
+    assert alarm["Threshold"] == 0
+    assert alarm["EvaluationPeriods"] == 1
+    assert alarm["ComparisonOperator"] == "GreaterThanThreshold"
+    assert alarm["TreatMissingData"] == "notBreaching"
+    # Prod pages; dev is silent on purpose (#537, docs-site/ops/alarms.md).
+    assert bool(alarm.get("AlarmActions")) is (env == "prod")

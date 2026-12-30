@@ -1131,3 +1131,24 @@ async def test_record_refresh_outcome_end_to_end_does_not_raise():
     from channel.metrics import record_refresh_outcome
 
     await record_refresh_outcome(success=False, reason="reused")
+
+
+@pytest.mark.asyncio
+async def test_record_partner_ask_swap_client_invalid_emits_the_counter():
+    from channel.metrics import record_partner_ask_swap_client_invalid
+
+    with patch("channel.metrics.emit_metric", new=AsyncMock()) as mock_emit:
+        await record_partner_ask_swap_client_invalid()
+
+    mock_emit.assert_awaited_once_with("PartnerAskSwapClientInvalid")
+
+
+def test_record_partner_ask_swap_client_invalid_signature_locks_out_dimensions():
+    """Counter-only (#661): the partner refused Channel's own shared secret.
+
+    No arguments. The only cuts available are the person's opaque ``sub``
+    and the pass ``jti``, both unbounded; the alarm needs only the count.
+    """
+    from channel.metrics import record_partner_ask_swap_client_invalid
+
+    assert list(inspect.signature(record_partner_ask_swap_client_invalid).parameters) == []
