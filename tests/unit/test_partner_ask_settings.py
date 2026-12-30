@@ -352,3 +352,103 @@ def test_the_secret_must_be_printable_ascii_without_whitespace(
     # the secret into an exception message.
     _set(monkeypatch, _with(shared_secret=bad))
     assert ps.load_partner_settings() is None
+
+
+# ---------------------------------------------------------------------------
+# The browser origin outlives the switch (#661)
+#
+# The ask route must answer ``ask_off`` in a form the partner's browser can
+# read, which needs the one ``Access-Control-Allow-Origin``. So a settings
+# entry that is switched off, or broken in some other field, still yields
+# its ``app_origin`` when that field alone is valid. Everything else stays
+# fail-closed: ``settings`` is ``None`` whenever the path is off.
+# ---------------------------------------------------------------------------
+
+
+def test_state_of_valid_settings_holds_both(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, GOOD)
+    state = ps.load_partner_state()
+    assert state.settings is not None
+    assert state.settings.app_origin == GOOD["app_origin"]
+    assert state.app_origin == GOOD["app_origin"]
+
+
+def test_switched_off_keeps_the_origin_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, _with(enabled=False))
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin == GOOD["app_origin"]
+
+
+def test_off_with_only_an_origin_keeps_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The form an environment is first given: the origin, and nothing else.
+    _set(monkeypatch, {"enabled": False, "app_origin": GOOD["app_origin"]})
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin == GOOD["app_origin"]
+
+
+def test_another_broken_field_still_keeps_a_valid_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _set(monkeypatch, _with(shared_secret="short"))
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin == GOOD["app_origin"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        PLACEHOLDER_VALUE,
+        "not json",
+        json.dumps(["a", "list"]),
+        json.dumps(_with(app_origin="https://app.partner.example.test/path")),
+        json.dumps(_with(app_origin=PLACEHOLDER_VALUE)),
+        json.dumps({"enabled": False}),
+    ],
+    ids=[
+        "placeholder",
+        "not-json",
+        "not-object",
+        "origin-with-path",
+        "origin-placeholder",
+        "no-origin",
+    ],
+)
+def test_no_valid_origin_means_none(monkeypatch: pytest.MonkeyPatch, raw: str) -> None:
+    _set(monkeypatch, raw)
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin is None
+
+
+def test_nothing_configured_has_no_origin() -> None:
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin is None
+
+
+def test_an_unreadable_parameter_has_no_origin(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CHANNEL_PARTNER_ASK_PARAM", "/channel/test/partner-ask")
+
+    def _boom(name: str) -> str:
+        raise RuntimeError("ssm down")
+
+    monkeypatch.setattr(ps, "_ssm_param", _boom)
+    state = ps.load_partner_state()
+    assert state.settings is None
+    assert state.app_origin is None
+
+
+def test_state_is_cached_with_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(ps, "_clock", lambda: now[0])
+    _set(monkeypatch, _with(enabled=False))
+    first = ps.load_partner_state()
+    _set(monkeypatch, GOOD)
+    now[0] += 59.0
+    assert ps.load_partner_state() is first
+    now[0] += 2.0
+    refreshed = ps.load_partner_state()
+    assert refreshed.settings is not None

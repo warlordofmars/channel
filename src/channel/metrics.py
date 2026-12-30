@@ -190,6 +190,22 @@ async def record_recall_forgery_defused() -> None:
     await emit_metric("RecallForgeryDefused")
 
 
+async def record_partner_ask_swap_client_invalid() -> None:
+    """Emit a CloudWatch counter when the partner refuses Channel's swap secret (#661).
+
+    The partner answered the swap with ``client_invalid``: the shared secret
+    Channel sent is missing or wrong (contract v1 §3). Every partner-ask
+    question then fails as ``unavailable`` until someone fixes the setting,
+    so this is the one partner-ask signal with an alarm
+    (``Channel-{env}-PartnerAskSwapClientInvalid``).
+
+    Takes no arguments: the only cuts available are the person's opaque
+    ``sub`` and the pass ``jti``, both unbounded, and the alarm needs only
+    the count.
+    """
+    await emit_metric("PartnerAskSwapClientInvalid")
+
+
 async def record_memory_tool_write_outcome(success: bool) -> None:
     """Emit a CloudWatch counter for one ``remember`` tool write (#400).
 
