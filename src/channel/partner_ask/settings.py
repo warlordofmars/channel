@@ -1,0 +1,207 @@
+# Copyright (c) 2026 John Carter. All rights reserved.
+"""The partner's private settings for the partner ask path (#655, ADR-0012 §5).
+
+One JSON object, from one of two places:
+
+- ``CHANNEL_PARTNER_ASK_SETTINGS``: the raw JSON, for local runs and tests.
+- ``CHANNEL_PARTNER_ASK_PARAM``: the name of a SecureString SSM parameter
+  holding it. This is the only form a deployed stack uses.
+
+With neither set, the path is off and SSM is never read. That is the
+state of every Lambda function except the ask function itself.
+
+Fields:
+
+``enabled``
+    Must be the literal ``true``. Anything else is off.
+``issuer``
+    The partner's origin, exactly as the passes carry it in ``iss``. Its
+    key set, swap and read addresses derive from it (contract v1 §2–§4).
+``ask_address``
+    Channel's own ask address, exactly as pass 1 carries it in ``aud``.
+    It is compared with this setting, never with the request's own URL.
+``app_origin``
+    The partner's browser origin, the one ``Access-Control-Allow-Origin``
+    the ask route answers.
+``shared_secret``
+    Channel's bearer secret for the swap.
+
+**Fails closed.** A missing, unreadable, malformed or placeholder value,
+or any field out of shape, means off: :func:`load_partner_settings`
+returns ``None`` and logs the *reason*, never a value. Channel still
+starts, and the ask route answers ``ask_off``.
+
+The result, including an off result, is cached for 60 seconds, so a
+change to the parameter takes effect within a minute without a deploy.
+
+The limits in contract v1 §9 are fixed by the contract, so they live in
+code beside the route rather than here.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import SplitResult, urlsplit
+
+from channel.logging_config import get_logger
+from channel.startup import PLACEHOLDER_VALUE
+
+logger = get_logger(__name__)
+
+SETTINGS_ENV = "CHANNEL_PARTNER_ASK_SETTINGS"
+PARAM_ENV = "CHANNEL_PARTNER_ASK_PARAM"
+
+_CACHE_TTL_SECONDS = 60.0
+_MIN_SECRET_LENGTH = 32
+_ASK_PATH = "/api/ask"
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
+# Indirection so tests can move time without sleeping.
+_clock: Callable[[], float] = time.monotonic
+
+_cache: tuple[float, PartnerSettings | None] | None = None
+
+
+@dataclass(frozen=True)
+class PartnerSettings:
+    """A validated, enabled settings entry. Off is ``None``, never an instance."""
+
+    issuer: str
+    ask_address: str
+    app_origin: str
+    shared_secret: str = field(repr=False)
+
+    @property
+    def jwks_url(self) -> str:
+        return f"{self.issuer}/oauth/jwks"
+
+    @property
+    def swap_url(self) -> str:
+        return f"{self.issuer}/oauth/ask/swap"
+
+    @property
+    def mcp_url(self) -> str:
+        return f"{self.issuer}/mcp/ask"
+
+
+class _Off(Exception):
+    """Raised inside the loader to turn the path off, with a loggable reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _ssm_param(name: str) -> str:  # pragma: no cover - AWS boundary, stubbed in tests
+    import boto3
+
+    resp = boto3.client("ssm").get_parameter(Name=name, WithDecryption=True)
+    return str(resp["Parameter"]["Value"])
+
+
+def _reset_cache() -> None:
+    """Forget the cached result. Tests only."""
+    global _cache
+    _cache = None
+
+
+def _scheme_allowed(scheme: str, host: str) -> bool:
+    return scheme == "https" or (scheme == "http" and host in _LOCAL_HOSTS)
+
+
+def _split(value: Any, name: str) -> tuple[SplitResult, str]:
+    """Split a URL-shaped setting, turning every malformed shape into off."""
+    if not isinstance(value, str) or value == PLACEHOLDER_VALUE:
+        raise _Off(f"{name} is missing or not a string")
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        raise _Off(f"{name} is not a URL") from None
+    host = parts.hostname or ""
+    if (
+        not host
+        or not _scheme_allowed(parts.scheme, host)
+        or parts.username is not None
+        or parts.query
+        or parts.fragment
+        or value.endswith("/")
+    ):
+        raise _Off(f"{name} is not an https URL of the expected shape")
+    return parts, value
+
+
+def _origin(value: Any, name: str) -> str:
+    """Return ``value`` if it is a bare origin: scheme, host, optional port, nothing else."""
+    parts, text = _split(value, name)
+    if parts.path:
+        raise _Off(f"{name} is not a bare origin")
+    return text
+
+
+def _ask_address(value: Any) -> str:
+    parts, text = _split(value, "ask_address")
+    if parts.path != _ASK_PATH:
+        raise _Off("ask_address is not an exact ask URL")
+    return text
+
+
+def _secret(value: Any) -> str:
+    if not isinstance(value, str) or value == PLACEHOLDER_VALUE or len(value) < _MIN_SECRET_LENGTH:
+        raise _Off("shared_secret is missing, a placeholder or too short")
+    return value
+
+
+def _parse(raw: str) -> PartnerSettings:
+    if raw.strip() == PLACEHOLDER_VALUE:
+        raise _Off("the parameter still holds its placeholder")
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise _Off("the value is not JSON") from None
+    if not isinstance(data, dict):
+        raise _Off("the value is not a JSON object")
+    if data.get("enabled") is not True:
+        raise _Off("enabled is not true")
+    return PartnerSettings(
+        issuer=_origin(data.get("issuer"), "issuer"),
+        ask_address=_ask_address(data.get("ask_address")),
+        app_origin=_origin(data.get("app_origin"), "app_origin"),
+        shared_secret=_secret(data.get("shared_secret")),
+    )
+
+
+def _read() -> PartnerSettings | None:
+    raw = os.environ.get(SETTINGS_ENV)
+    if raw is None:
+        param = os.environ.get(PARAM_ENV)
+        if not param:
+            return None
+        try:
+            raw = _ssm_param(param)
+        except Exception as exc:
+            # The exception type only: a message can echo request details.
+            logger.warning(
+                "partner ask off: settings parameter unreadable (%s)", type(exc).__name__
+            )
+            return None
+    try:
+        return _parse(raw)
+    except _Off as off:
+        logger.warning("partner ask off: %s", off.reason)
+        return None
+
+
+def load_partner_settings() -> PartnerSettings | None:
+    """The current settings, or ``None`` when the partner ask path is off."""
+    global _cache
+    now = _clock()
+    if _cache is not None and now - _cache[0] < _CACHE_TTL_SECONDS:
+        return _cache[1]
+    value = _read()
+    _cache = (now, value)
+    return value

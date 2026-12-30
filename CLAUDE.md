@@ -29,6 +29,9 @@ channel/
 │       │   ├── tokens.py      # Management JWT issuance + validation
 │       │   ├── google.py      # Google OAuth integration
 │       │   └── mgmt_auth.py   # Management API authentication
+│       ├── partner_ask/       # Partner app ask path (#653, ADR-0012, docs/contracts/partner-ask-v1.md)
+│       │   ├── settings.py    # The partner's private settings from one SSM entry; fails closed to "off"
+│       │   └── pass_check.py  # Strict ES256 verifier for the partner's one-question pass + key-set cache
 │       ├── agents/
 │       │   ├── __init__.py
 │       │   ├── chat_agent.py   # Strands Agent factory + build_titler_agent (7c/7d)
