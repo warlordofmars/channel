@@ -457,3 +457,51 @@ async def test_an_unavailable_key_set_from_the_fetcher_keeps_its_reason() -> Non
     keyset, _ = _keyset(pc.KeySetUnavailable("status 503"))
     with pytest.raises(pc.KeySetUnavailable, match="status 503"):
         await _verify(_sign(_claims()), keyset)
+
+
+# --- review findings on #658 ---------------------------------------------------
+
+
+async def test_a_lone_surrogate_is_refused_not_raised() -> None:
+    assert await _reason("\ud800") == "malformed"
+
+
+async def test_a_failed_fetch_backs_off_before_fetching_again() -> None:
+    now = [1000.0]
+    keyset, fetcher = _keyset(RuntimeError("down"), GOOD_JWKS, clock=lambda: now[0])
+    for _ in range(3):
+        with pytest.raises(pc.KeySetUnavailable):
+            await _verify(_sign(_claims(), kid="made-up"), keyset)
+    assert fetcher.calls == 1  # no fetch per request while the partner is down
+    now[0] += pc.FAILED_FETCH_BACKOFF_SECONDS
+    assert (await _verify(_sign(_claims()), keyset)).jti == "question-abc"
+    assert fetcher.calls == 2
+
+
+async def test_a_failed_refresh_backs_off_too() -> None:
+    now = [1000.0]
+    keyset, fetcher = _keyset(GOOD_JWKS, RuntimeError("down"), GOOD_JWKS, clock=lambda: now[0])
+    await _verify(_sign(_claims()), keyset)
+    now[0] += 600
+    for _ in range(2):
+        with pytest.raises(pc.KeySetUnavailable):
+            await _verify(_sign(_claims()), keyset)
+    assert fetcher.calls == 2
+    now[0] += pc.FAILED_FETCH_BACKOFF_SECONDS
+    await _verify(_sign(_claims()), keyset)
+    assert fetcher.calls == 3
+
+
+async def test_fetch_jwks_refuses_an_encoded_body() -> None:
+    response = httpx.Response(200, headers={"content-encoding": "gzip"}, content=b"\x1f\x8b")
+    with pytest.raises(pc.KeySetUnavailable):
+        await pc.fetch_jwks(SETTINGS.jwks_url, transport=_transport(lambda r: response))
+
+
+async def test_fetch_jwks_has_one_deadline_for_the_whole_fetch() -> None:
+    async def _slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(1)
+        return httpx.Response(200, json=GOOD_JWKS)
+
+    with pytest.raises(pc.KeySetUnavailable):
+        await pc.fetch_jwks(SETTINGS.jwks_url, transport=httpx.MockTransport(_slow), timeout=0.05)

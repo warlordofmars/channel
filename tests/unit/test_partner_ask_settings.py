@@ -291,3 +291,64 @@ def test_an_off_result_is_cached_too(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_an_unparseable_url_is_off(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
     _set(monkeypatch, _with(**{field: "https://[::1"}))
     assert ps.load_partner_settings() is None
+
+
+# --- review findings on #658: malformed values that urlsplit tolerates -------
+
+
+@pytest.mark.parametrize("field", ["issuer", "app_origin"])
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://partner.example.test:abc",
+        "https://partner.example.test:99999",
+        "https://partner.example.test\n",
+        " https://partner.example.test",
+        "https://partner.example.test ",
+        "https://partner.exa\tmple.test",
+        "https://partner.example.test?",
+        "https://partner.example.test#",
+        "https://pärtner.example.test",
+    ],
+)
+def test_origins_with_bad_ports_stray_characters_or_empty_query_are_off(
+    monkeypatch: pytest.MonkeyPatch, field: str, bad: str
+) -> None:
+    _set(monkeypatch, _with(**{field: bad}))
+    assert ps.load_partner_settings() is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "https://channel.example.test/api/ask?",
+        "https://channel.example.test/api/ask#",
+        "https://channel.example.test/api/ask\n",
+        "https://channel.example.test:abc/api/ask",
+    ],
+)
+def test_ask_addresses_with_stray_characters_or_bad_ports_are_off(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    _set(monkeypatch, _with(ask_address=bad))
+    assert ps.load_partner_settings() is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "x" * 40 + "\n",
+        "x" * 40 + " ",
+        " " * 40,
+        "x" * 20 + " " + "x" * 20,
+        "é" * 40,
+        "x" * 39 + "\x00",
+    ],
+)
+def test_the_secret_must_be_printable_ascii_without_whitespace(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    # It becomes an HTTP header value; one an HTTP library rejects would put
+    # the secret into an exception message.
+    _set(monkeypatch, _with(shared_secret=bad))
+    assert ps.load_partner_settings() is None

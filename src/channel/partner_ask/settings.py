@@ -118,8 +118,15 @@ def _split(value: Any, name: str) -> tuple[SplitResult, str]:
     """Split a URL-shaped setting, turning every malformed shape into off."""
     if not isinstance(value, str) or value == PLACEHOLDER_VALUE:
         raise _Off(f"{name} is missing or not a string")
+    # urlsplit tolerates things a setting must not hold: it strips leading
+    # whitespace and removes tabs and newlines, accepts a bare "?" or "#",
+    # and doesn't check the port until it is read. Refuse all of them here,
+    # so the value used later is exactly the value that was validated.
+    if not _is_url_text(value) or "?" in value or "#" in value:
+        raise _Off(f"{name} holds characters a URL setting may not")
     try:
         parts = urlsplit(value)
+        parts.port  # noqa: B018 - reading it validates it
     except ValueError:
         raise _Off(f"{name} is not a URL") from None
     host = parts.hostname or ""
@@ -150,9 +157,22 @@ def _ask_address(value: Any) -> str:
     return text
 
 
+def _is_url_text(value: str) -> bool:
+    """Printable ASCII with no whitespace: nothing urlsplit would quietly drop."""
+    return all("!" <= ch <= "~" for ch in value)
+
+
 def _secret(value: Any) -> str:
-    if not isinstance(value, str) or value == PLACEHOLDER_VALUE or len(value) < _MIN_SECRET_LENGTH:
-        raise _Off("shared_secret is missing, a placeholder or too short")
+    # The secret becomes an ``Authorization`` header value. One an HTTP
+    # library refuses would put the secret into that library's exception
+    # message, so require printable ASCII with no whitespace up front.
+    if (
+        not isinstance(value, str)
+        or value == PLACEHOLDER_VALUE
+        or len(value) < _MIN_SECRET_LENGTH
+        or not _is_url_text(value)
+    ):
+        raise _Off("shared_secret is missing, a placeholder, too short or not printable ASCII")
     return value
 
 

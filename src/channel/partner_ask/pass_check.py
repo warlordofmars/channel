@@ -40,6 +40,7 @@ the route answers ``503 unavailable``.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -57,6 +58,7 @@ CLOCK_ALLOWANCE_SECONDS = 30
 
 KEYSET_TTL_SECONDS = 600.0
 UNKNOWN_KID_REFETCH_SECONDS = 60.0
+FAILED_FETCH_BACKOFF_SECONDS = 10.0
 KEYSET_FETCH_TIMEOUT_SECONDS = 5.0
 MAX_KEYSET_BYTES = 64 * 1024
 
@@ -101,27 +103,53 @@ class PassClaims:
 
 
 async def fetch_jwks(
-    url: str, *, transport: httpx.AsyncBaseTransport | None = None
+    url: str,
+    *,
+    transport: httpx.AsyncBaseTransport | None = None,
+    timeout: float = KEYSET_FETCH_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
-    """Fetch the partner's key set. Redirects are never followed (contract rule 1.5)."""
+    """Fetch the partner's key set.
+
+    - **One deadline:** a single ``timeout`` covers the whole fetch. httpx's
+      own timeout applies to each read, so a slow drip could otherwise
+      hold the key-set lock far longer.
+    - **Size cap while reading:** the body is streamed, a compressed
+      body is refused, and reading stops as soon as the cap is passed.
+    - **No redirects** (contract rule 1.5).
+    """
+    try:
+        return await asyncio.wait_for(_fetch_jwks(url, transport, timeout), timeout)
+    except asyncio.TimeoutError:
+        raise KeySetUnavailable("key set fetch timed out") from None
+
+
+async def _fetch_jwks(
+    url: str, transport: httpx.AsyncBaseTransport | None, timeout: float
+) -> dict[str, Any]:
+    body = bytearray()
     try:
         async with httpx.AsyncClient(
-            timeout=KEYSET_FETCH_TIMEOUT_SECONDS, follow_redirects=False, transport=transport
+            timeout=timeout, follow_redirects=False, transport=transport
         ) as client:
-            resp = await client.get(url, headers={"Accept": "application/json"})
+            headers = {"Accept": "application/json", "Accept-Encoding": "identity"}
+            async with client.stream("GET", url, headers=headers) as resp:
+                if resp.status_code != 200:
+                    raise KeySetUnavailable(f"status {resp.status_code}")
+                if resp.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise KeySetUnavailable("key set is encoded")
+                async for chunk in resp.aiter_bytes():  # identity only, so these are the raw bytes
+                    body.extend(chunk)
+                    if len(body) > MAX_KEYSET_BYTES:
+                        raise KeySetUnavailable("key set too large")
     except httpx.HTTPError as exc:
         raise KeySetUnavailable(type(exc).__name__) from None
-    if resp.status_code != 200:
-        raise KeySetUnavailable(f"status {resp.status_code}")
-    if len(resp.content) > MAX_KEYSET_BYTES:
-        raise KeySetUnavailable("key set too large")
     try:
-        body = resp.json()
+        parsed = json.loads(bytes(body))
     except ValueError:
         raise KeySetUnavailable("key set is not JSON") from None
-    if not isinstance(body, dict):
+    if not isinstance(parsed, dict):
         raise KeySetUnavailable("key set is not an object")
-    return body
+    return parsed
 
 
 class PartnerKeySet:
@@ -148,6 +176,7 @@ class PartnerKeySet:
         self._keys: dict[str, dict[str, Any]] | None = None
         self._fetched_at = 0.0
         self._last_unknown_refetch: float | None = None
+        self._failed_at: float | None = None
         self._lock = asyncio.Lock()
 
     async def _load(self) -> dict[str, dict[str, Any]]:
@@ -163,15 +192,35 @@ class PartnerKeySet:
             raise KeySetUnavailable("malformed key set")
         return {key["kid"]: key for key in keys if isinstance(key.get("kid"), str) and key["kid"]}
 
+    async def _refresh(self, now: float) -> dict[str, dict[str, Any]]:
+        """Fetch and install the key set, recording a failure for the back-off."""
+        try:
+            keys = await self._load()
+        except KeySetUnavailable:
+            self._failed_at = now
+            raise
+        self._keys, self._fetched_at, self._failed_at = keys, now, None
+        return keys
+
     async def key_for(self, kid: str) -> dict[str, Any] | None:
         async with self._lock:
             now = self._clock()
             just_loaded = False
             if self._keys is None or now - self._fetched_at >= KEYSET_TTL_SECONDS:
-                self._keys = await self._load()
-                self._fetched_at = now
+                # While the partner's key set is failing, refuse at once
+                # rather than fetching again for every request. Each request
+                # can carry any made-up kid, and each fetch waits up to the
+                # full deadline while holding the lock.
+                if (
+                    self._failed_at is not None
+                    and now - self._failed_at < FAILED_FETCH_BACKOFF_SECONDS
+                ):
+                    raise KeySetUnavailable("key set fetch is backing off")
+                keys = await self._refresh(now)
                 just_loaded = True
-            key = self._keys.get(kid)
+            else:
+                keys = self._keys
+            key = keys.get(kid)
             if (
                 key is None
                 and not just_loaded
@@ -181,9 +230,7 @@ class PartnerKeySet:
                 )
             ):
                 self._last_unknown_refetch = now
-                self._keys = await self._load()
-                self._fetched_at = now
-                key = self._keys.get(kid)
+                key = (await self._refresh(now)).get(kid)
             return key
 
 
@@ -254,7 +301,11 @@ async def verify_partner_pass(
     """
     if not isinstance(token, str) or not token:
         raise PassInvalid("malformed")
-    if len(token.encode("utf-8")) > MAX_PASS_BYTES:
+    try:
+        size = len(token.encode("utf-8"))
+    except UnicodeEncodeError:  # a lone surrogate, which JSON can carry
+        raise PassInvalid("malformed") from None
+    if size > MAX_PASS_BYTES:
         raise PassInvalid("too_large")
     header = _header(token)
     key = await keyset.key_for(header["kid"])
