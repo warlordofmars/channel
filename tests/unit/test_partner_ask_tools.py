@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from channel.partner_ask import tools as tl
+from channel.partner_ask.answer_check import REASON_CODES
 from channel.partner_ask.errors import StreamStop
 from channel.partner_ask.read_client import ReadClient
 from channel.partner_ask.recorder import ReadRecorder
@@ -28,6 +29,7 @@ from tests.unit._partner_ask_script import (
     UNSUPPORTED_STATEMENT,
     Partner,
     ToolErr,
+    counts_answer,
     map_answer,
     refusal,
     rows_answer,
@@ -127,13 +129,55 @@ async def test_a_forged_fence_inside_a_read_value_cannot_close_the_block() -> No
 
 async def test_rows_sends_only_the_inputs_given() -> None:
     rig = Rig()
-    await rig.run("rows", **ROWS, where=[{"field": "status", "op": "=", "value": "open"}], limit=5)
+    await rig.run("rows", **ROWS, where=[{"field": "status", "op": "=", "value": "open"}], limit=30)
     assert rig.partner.calls == [
         (
             "dataset_rows",
-            {**ROWS, "where": [{"field": "status", "op": "=", "value": "open"}], "limit": 5},
+            {**ROWS, "where": [{"field": "status", "op": "=", "value": "open"}], "limit": 30},
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("given", "sent"),
+    [
+        ({"limit": 1}, {"limit": 25}),
+        ({"limit": 24}, {"limit": 25}),
+        ({"limit": 0}, {"limit": 25}),
+        ({"limit": 1.0}, {"limit": 25}),
+        ({"limit": 25}, {"limit": 25}),
+        ({"limit": 30}, {"limit": 30}),
+        ({"limit": 200}, {"limit": 200}),
+        ({}, {}),
+        # count_by gives counts, not rows: its limit is left as given.
+        ({"count_by": "status", "limit": 1}, {"count_by": "status", "limit": 1}),
+        ({"count_by": "status"}, {"count_by": "status"}),
+        # Not a number: sent as given, for the partner to refuse.
+        ({"limit": True}, {"limit": True}),
+        ({"limit": "1"}, {"limit": "1"}),
+    ],
+)
+async def test_a_rows_limit_under_25_is_sent_as_25(
+    given: dict[str, Any], sent: dict[str, Any]
+) -> None:
+    """A small table read with limit 1 comes back incomplete, so a whole answer is
+    flagged partial. 25 rows is the partner's own default, so the floor costs no
+    more than leaving the limit out."""
+    partner = Partner()
+    if "count_by" in given:
+        partner.handlers["dataset_rows"] = lambda a: counts_answer()
+    rig = Rig(partner)
+    await rig.run("rows", **ROWS, **given)
+    assert rig.partner.calls == [("dataset_rows", {**ROWS, **sent})]
+    # The check sees the read as it was sent.
+    assert dict(rig.recorder.reads[0].args) == {**ROWS, **sent}
+
+
+def test_the_rows_limit_is_described_from_25() -> None:
+    spec = Rig().tools["rows"].tool_spec["inputSchema"]["json"]
+    assert (
+        spec["properties"]["limit"]["description"] == "Rows to give: 25 to 200; 25 when left out."
+    )
 
 
 async def test_map_with_and_without_a_station() -> None:
@@ -326,3 +370,40 @@ async def test_an_argument_json_cannot_carry_is_refused_with_no_step() -> None:
     status, text = await rig.run("rows", **ROWS, limit=float("nan"))
     assert (status, text) == ("error", tl.REFUSALS["value"])
     assert rig.steps == [] and rig.partner.calls == []
+
+
+# --- live run 1: which codes refused each try --------------------------------------------
+
+
+async def test_each_refused_try_keeps_its_codes_in_check_order() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
+    await rig.run("submit_answer", statements="not a list")
+    # "99 reviews" cites a total of 2: the check's order puts unlisted_number first.
+    assert rig.session.refusals == [("unlisted_number", "count_noun"), ("shape",)]
+    assert rig.session.refused_report() == "unlisted_number+count_noun/shape"
+
+
+async def test_a_passed_try_records_no_refusal() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[TOTAL_STATEMENT])
+    assert rig.session.refusals == [] and rig.session.refused_report() == ""
+
+
+def test_try_codes_are_channels_own_once_each_in_order() -> None:
+    assert tl.try_codes(["count_noun", "unlisted_number", "count_noun"]) == (
+        "unlisted_number",
+        "count_noun",
+    )
+    assert tl.try_codes([tl.ANSWER_TOO_LONG, "shape"]) == ("shape", tl.ANSWER_TOO_LONG)
+    # Anything else is never repeated, only counted as other, last.
+    assert tl.try_codes(["Statement 1 says 99\nreviews", "shape", "x=y"]) == ("shape", "other")
+    assert set(tl.TRY_CODES) == {*REASON_CODES, tl.ANSWER_TOO_LONG}
+
+
+def test_a_cut_off_after_the_question_ended_counts_nothing() -> None:
+    session = tl.AskSession(MagicMock(), PROJECTS, None, finished=True)
+    assert session.cut_off(True) is False
+    assert (session.tries, session.refusals, session.stop) == (0, [], None)

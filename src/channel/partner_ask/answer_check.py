@@ -44,6 +44,25 @@ How the text is read:
   filtered by a column, with nothing uncompared and no empty column. The
   honest way to say "every review is open" is "No review is closed",
   citing a total of 0 from a read filtered on status = closed.
+- **A listed date may be written out.** Every ISO date in a listed value
+  (a timestamp's too) lists its written forms: its month, full or short,
+  and its day with no leading zero and an optional ordinal, in either
+  order, with an optional year ("January 2", "2nd of Jan", "January 2,
+  2027"). A written date is checked whole: it passes only if it names the
+  month and day, and the year when it gives one, of a listed date, and is
+  otherwise ``unlisted_date``. Its day is never a number of its own, so a
+  stray "2" beside a listed 2027-01-02 is still unlisted, and never a count.
+- **A weekday beside a full date must be the day that date falls on**
+  (``weekday_mismatch``): right before an ISO date ("Tuesday 2027-01-04",
+  "Tue, the 2027-01-04", "Tuesday (2027-01-04)") or a written one
+  ("Tuesday, January 4, 2027", "Tuesday 4 January"), or in parentheses
+  right after either ("2027-01-04 (a Tuesday)"). The calendar decides,
+  even when a cited value carries the same wrong pairing: calendar truth
+  beats a copied value. A written date with no year is paired only when it
+  names exactly one listed date; anything else would be a guess. For the
+  same reason a value lists the weekday written before one of its dates
+  only when the calendar agrees, and a weekday rightly paired in the
+  statement is listed by its date.
 
 Known gaps, left to CH-6's test set:
 
@@ -62,7 +81,11 @@ Known gaps, left to CH-6's test set:
 - a web address broken up with spaces ("example .com");
 - a relative time negated ("not due today") when the date fits the word;
 - a statement that cites only the clock ("It is due today."): the clock
-  says what today is, and nothing checks what is due.
+  says what today is, and nothing checks what is due;
+- a weekday apart from its date ("2027-01-04, which is a Tuesday"), after
+  it outside parentheses ("2027-01-04 Tuesday"), beside a date written
+  with slashes, or beside a yearless date that names no one listed date:
+  none is paired, so the calendar can't check it.
 
 Every word list here is Channel's own (contract §3: Channel keeps its own
 list of the general words), and lives in this module.
@@ -114,6 +137,7 @@ REASON_CODES = (
     "word_search_none",
     "superlative_unsupported",
     "relative_day",
+    "weekday_mismatch",
     "left_out_number",
     "incomplete_read",
     "unknown_project",
@@ -391,6 +415,59 @@ MONTH_WORDS = (
     "dec",
 )
 AMBIGUOUS_MONTHS = ("may", "march", "mar")
+# Channel owns these lists: the weekday written beside a full date, as its day
+# of the week (Monday 0), and every month word as its number. Beside a date,
+# every case counts: "sat 2027-01-09" is a pairing, not the verb.
+WEEKDAY_NUMBERS: Mapping[str, int] = MappingProxyType(
+    {
+        "monday": 0,
+        "mon": 0,
+        "tuesday": 1,
+        "tue": 1,
+        "tues": 1,
+        "wednesday": 2,
+        "wed": 2,
+        "weds": 2,
+        "thursday": 3,
+        "thu": 3,
+        "thur": 3,
+        "thurs": 3,
+        "friday": 4,
+        "fri": 4,
+        "saturday": 5,
+        "sat": 5,
+        "sunday": 6,
+        "sun": 6,
+    }
+)
+MONTH_NUMBERS: Mapping[str, int] = MappingProxyType(
+    {
+        "january": 1,
+        "jan": 1,
+        "february": 2,
+        "feb": 2,
+        "march": 3,
+        "mar": 3,
+        "april": 4,
+        "apr": 4,
+        "may": 5,
+        "june": 6,
+        "jun": 6,
+        "july": 7,
+        "jul": 7,
+        "august": 8,
+        "aug": 8,
+        "september": 9,
+        "sep": 9,
+        "sept": 9,
+        "october": 10,
+        "oct": 10,
+        "november": 11,
+        "nov": 11,
+        "december": 12,
+        "dec": 12,
+    }
+)
 # Channel owns this list: abbreviations whose dot does not end a sentence.
 NOT_SENTENCE_ENDS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "Mr.", "Ms.", "Mrs.", "Dr.", "No.")
 # Channel owns this list: pronouns that carry an earlier statement's project.
@@ -614,7 +691,42 @@ _APOSTROPHE = re.compile(r"['’]")
 _ISO_DATE = re.compile(r"(?<![0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
 # A listed date with its weekday (§4.2: "Mon 2027-01-04"), case-folded.
 _DATED_WEEKDAY = re.compile(
-    r"(?<![^\W_])(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+\d{4}-\d{2}-\d{2}"
+    r"(?<![^\W_])(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+([0-9]{4}-[0-9]{2}-[0-9]{2})"
+)
+# A date written out: a month word and a day, in either order, with an
+# optional ordinal ("2nd") and an optional year ("January 2, 2027", "the 2nd
+# of January"). A date never runs on into a letter, a digit, or a mark then a
+# digit, so "January 2.5" and "Jan 2,3" are no dates. Group names: month,
+# day, ordinal and year, 1 for month first and 2 for day first.
+#
+# Every separator here, and in the weekday pairings below, is optional or a
+# whitespace run, and no two quantifiers that can both take whitespace sit
+# side by side without a required character between them, so a failed match
+# backs off once through a whitespace run: linear.
+_MONTH_WORD = "|".join(sorted(MONTH_NUMBERS, key=len, reverse=True))
+_WEEKDAY_WORD = "|".join(sorted(WEEKDAY_NUMBERS, key=len, reverse=True))
+_DATE_END = r"(?![^\W_]|[.,:/-]?[0-9])"
+_WRITTEN_DATE_BODY = (
+    rf"{_WORD_BEFORE}(?P<m1>{_MONTH_WORD})\.?\s+(?P<d1>[0-9]{{1,2}})(?P<o1>st|nd|rd|th)?"
+    rf"(?:(?:\s*,\s*|\s+)(?P<y1>[0-9]{{4}}))?{_DATE_END}"
+    rf"|{_WORD_BEFORE}(?<![0-9][.,:/-])(?P<d2>[0-9]{{1,2}})(?P<o2>st|nd|rd|th)?\s+(?:of\s+)?"
+    rf"(?P<m2>{_MONTH_WORD})\.?(?:(?:\s*,\s*|\s+)(?P<y2>[0-9]{{4}}))?{_DATE_END}"
+)
+_WRITTEN_DATE = re.compile(_WRITTEN_DATE_BODY, re.IGNORECASE)
+# A full date beside a weekday (see the module docstring): ISO, or written.
+_FULL_DATE = (
+    r"(?:(?<![0-9])(?P<iso>[0-9]{4}-[0-9]{2}-[0-9]{2})(?![0-9])" + f"|{_WRITTEN_DATE_BODY})"
+)
+_WEEKDAY_THEN_DATE = re.compile(
+    rf"{_WORD_BEFORE}(?P<wd>{_WEEKDAY_WORD}){_WORD_AFTER}\.?(?:\s*,)?\s*(?:the\s+)?(?:\(\s*)?"
+    + _FULL_DATE,
+    re.IGNORECASE,
+)
+_DATE_THEN_WEEKDAY = re.compile(
+    _FULL_DATE
+    + r"(?:T[0-9:.]+(?:Z|[+-][0-9]{2}:[0-9]{2})?)?\s*\(\s*(?:an?\s+)?"
+    + rf"(?P<wd>{_WEEKDAY_WORD}){_WORD_AFTER}",
+    re.IGNORECASE,
 )
 # The clock part of a datetime: 2027-01-04T09:30:00-05:00 lists 09:30:00 and
 # never its offset.
@@ -696,6 +808,9 @@ _WORD_NUMBERS: Mapping[str, int] = MappingProxyType(
 )
 _COUNTING_WORDS: Mapping[str, int] = MappingProxyType({**NUMBER_WORDS, **COUNT_WORDS})
 _WEEKDAY_SHORTS = frozenset(WEEKDAYS.values())
+_SHORT_WEEKDAY_NUMBERS: Mapping[str, int] = MappingProxyType(
+    {short: number for number, short in enumerate(WEEKDAYS.values())}
+)
 
 _EMPTY: Mapping[str, Any] = MappingProxyType({})
 
@@ -834,6 +949,10 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "that the dates it cites do not all fit by their read's clock, or a vague time "
             "(soon, ago, this month) that no date can show."
         ),
+        "weekday_mismatch": (
+            "names a weekday that the date beside it does not fall on. Drop the weekday, or "
+            "correct it from the date: the calendar decides, whatever a cited value says."
+        ),
         "left_out_number": (
             "cites a value where a number was left out. Say that the number was left out, "
             "and do not give one."
@@ -937,7 +1056,8 @@ class _Listing:
     numbers: frozenset[Decimal]
     times: frozenset[_TimeValue]
     words: frozenset[str]  # whole words, NFKC and case-folded
-    weekdays: frozenset[str]  # the short weekdays its dates carry (§4.2)
+    weekdays: frozenset[str]  # the short weekdays its dates carry (§4.2), where right
+    dates: frozenset[date]  # every calendar date it holds, timestamps' included
 
 
 @dataclass(frozen=True)
@@ -1341,7 +1461,9 @@ def _time_value(token: _Token, source: str) -> tuple[_TimeValue | None, int]:
 def _listing(text: str) -> _Listing:
     """What a listed text value lists: its numbers, times, words and dated weekdays.
 
-    It is read with every dash as "-", so a value written "−5" lists -5.
+    It is read with every dash as "-", so a value written "−5" lists -5. A
+    weekday written before a date is listed only when the calendar agrees:
+    a value can't vouch for a weekday its own date contradicts.
     """
     dashed = _dashes(text)
     tokens = _tokens(dashed)
@@ -1373,8 +1495,100 @@ def _listing(text: str) -> _Listing:
         numbers=frozenset(numbers),
         times=frozenset(times),
         words=frozenset(words),
-        weekdays=frozenset(match.group(1) for match in _DATED_WEEKDAY.finditer(folded)),
+        weekdays=frozenset(
+            match.group(1)
+            for match in _DATED_WEEKDAY.finditer(folded)
+            if _falls_on(_parse_date(match.group(2)), _SHORT_WEEKDAY_NUMBERS[match.group(1)])
+        ),
+        dates=frozenset(
+            day
+            for match in _ISO_DATE.finditer(dashed)
+            if (day := _parse_date(match.group())) is not None
+        ),
     )
+
+
+def _falls_on(day: date | None, weekday: int) -> bool:
+    return day is not None and day.weekday() == weekday
+
+
+@dataclass(frozen=True)
+class _WrittenDate:
+    """A date written out, as :data:`_WRITTEN_DATE` read it."""
+
+    month: int  # 0 when no month word folds to the one written
+    day: int
+    year: int | None
+    # Its form is one a listed date has: no leading zero, and the day's own
+    # ordinal if it has one ("2nd", never "2th").
+    well_formed: bool
+
+    def names(self, listed: frozenset[date]) -> list[date]:
+        """The listed dates it names: its month and day, and its year when it has one."""
+        return [
+            day
+            for day in sorted(listed)
+            if (day.month, day.day) == (self.month, self.day) and self.year in (None, day.year)
+        ]
+
+
+def _written(match: re.Match[str]) -> _WrittenDate:
+    month, day, ordinal, year = match.group("m1", "d1", "o1", "y1")
+    if month is None:
+        month, day, ordinal, year = match.group("m2", "d2", "o2", "y2")
+    number = int(day)
+    return _WrittenDate(
+        month=MONTH_NUMBERS.get(month.casefold(), 0),
+        day=number,
+        year=None if year is None else int(year),
+        well_formed=not day.startswith("0")
+        and (ordinal is None or ordinal.casefold() == _ordinal(number)),
+    )
+
+
+def _ordinal(number: int) -> str:
+    """The ordinal suffix of a day: 1st, 2nd, 3rd, 4th, 11th to 13th, 21st, 22nd, 31st."""
+    if number in (11, 12, 13):
+        return "th"
+    return {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+
+
+def _full_date(match: re.Match[str], listed: frozenset[date]) -> date | None:
+    """The calendar date a :data:`_FULL_DATE` match writes, or None if there is none.
+
+    A written date with a year is that day on the calendar. One with no year
+    is the listed date it names, when it names exactly one: anything else
+    would be a guess.
+    """
+    if match.group("iso"):
+        return _parse_date(match.group("iso"))
+    written = _written(match)
+    if written.year is None:
+        named = written.names(listed)
+        return named[0] if len(named) == 1 else None
+    try:
+        return date(written.year, written.month, written.day)
+    except ValueError:  # February 30, or a case form no month word folds to
+        return None
+
+
+def _weekday_pairs(text: str, listed: frozenset[date] = frozenset()) -> dict[int, bool]:
+    """Each weekday written right beside a full date: where it starts, and
+    whether the calendar agrees. ``listed`` are the listed dates a written
+    date with no year may name.
+
+    A weekday before its own date is that date's, never also the one before
+    it: in "Mon 2027-01-04 (Tue 2027-01-05)" the Tue is 2027-01-05's.
+    """
+    pairs: dict[int, bool] = {}
+    for pattern in (_WEEKDAY_THEN_DATE, _DATE_THEN_WEEKDAY):
+        for match in pattern.finditer(text):
+            start = match.start("wd")
+            day = _full_date(match, listed)
+            if day is None or start in pairs:
+                continue
+            pairs[start] = _falls_on(day, WEEKDAY_NUMBERS.get(match.group("wd").casefold(), -1))
+    return pairs
 
 
 def _parse_date(text: str) -> date | None:
@@ -1576,6 +1790,15 @@ class _StatementCheck:
         triggered = self.form_words is None and self._none_triggered()
         self.none_claimed = triggered or self.universal or len(zero_facts) > 0
         self.time_matches = list(_RELATIVE_TIME.finditer(text))
+        # Each weekday written right beside a full date, by where it starts:
+        # the calendar checks it, so the listing rules leave it alone.
+        self.weekday_pairs = _weekday_pairs(text, self.listing.dates)
+        # Each date written out, by its span in the masked text: checked whole
+        # against the listed dates, never word by word, and never a count.
+        self.written_dates = [
+            (match.start(), match.end(), _written(match))
+            for match in _WRITTEN_DATE.finditer(self.masked)
+        ]
         self.ascending = self._order_claimed(_ASCENDING)
         self.descending = self._order_claimed(_DESCENDING)
         self.either_way = self._order_claimed(_EITHER_WAY)
@@ -1604,6 +1827,8 @@ class _StatementCheck:
         self._none()
         self._superlatives()
         self._relative_time()
+        if not all(self.weekday_pairs.values()):
+            self.add("weekday_mismatch")
         self._left_out()
         self._incomplete()
         self._projects()
@@ -1650,7 +1875,11 @@ class _StatementCheck:
         found: set[str] = set()
         skip_until = -1  # the end of an am/pm read as part of the time before it
         for index, token in enumerate(self.tokens):
-            if token.start < skip_until or self._in_project_word(token):
+            if (
+                token.start < skip_until
+                or self._in_project_word(token)
+                or self._in_written_date(token)
+            ):
                 continue
             if _odd_numeral(token.text):
                 if not self._listed_word(token.text):
@@ -1666,6 +1895,9 @@ class _StatementCheck:
                 code = self._word_code(index)
                 if code is not None:
                     found.add(code)
+        listed = self.listing.dates
+        if any(not (w.well_formed and w.names(listed)) for _, _, w in self.written_dates):
+            found.add("unlisted_date")
         # NFKC folds some numerals (full-width digits) into ASCII ones, so the
         # statement as written is looked at for them too.
         for token in _tokens(_QUOTE.sub(_blank_out, self.statement.text)):
@@ -1685,6 +1917,9 @@ class _StatementCheck:
     def _in_project_word(self, token: _Token) -> bool:
         return any(start <= token.start < end for start, end in self.project_word_spans)
 
+    def _in_written_date(self, token: _Token) -> bool:
+        return any(start <= token.start < end for start, end, _ in self.written_dates)
+
     def _word_code(self, index: int) -> str | None:
         """The unlisted code a number or word token earns, if any."""
         token = self.tokens[index]
@@ -1698,6 +1933,8 @@ class _StatementCheck:
             or self._is_magnitude(index)
         ):
             return None if self._listed_word(token.text) else "unlisted_number"
+        if token.start in self.weekday_pairs:
+            return None  # paired with its date: right says nothing new, wrong is its own rule
         weekday = self._weekday(token)
         if weekday is not None:
             listed = weekday in self.listed_weekdays or weekday in self.clock_weekdays
@@ -1786,7 +2023,8 @@ class _StatementCheck:
             places = [
                 i
                 for i, token in enumerate(self.tokens)
-                if not self._in_project_word(token) and _renders(self.tokens, i, number)
+                if not (self._in_project_word(token) or self._in_written_date(token))
+                and _renders(self.tokens, i, number)
             ]
             # "No review is closed" and "no reviews are closed" both name 0.
             nouns = (

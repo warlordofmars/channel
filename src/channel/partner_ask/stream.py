@@ -29,7 +29,16 @@ stream enforces the order whatever the answerer does:
   closing ``error`` and ``done`` go out (after an ``answer``, before
   ``done``), so no read or model call outlasts the stream's last event.
 - The end of the stream is logged once, with the outcome sent and the
-  answerer's :attr:`AskContext.report`.
+  answerer's :attr:`AskContext.report`. When the outcome is not an
+  ``answer``, the report also gets ``stop``: what ended the question. That
+  is a ``StreamStop``'s reason, always Channel's own wording plus at most
+  an exception's type name or one of Channel's codes (never partner, model
+  or user text, nor an exception's message), or one of the stream's own
+  words for the other endings (``deadline``, ``answerer_ended``,
+  ``answerer_raised:<type>``, ``answerer_cancelled``, ``event_not_sendable``,
+  ``stream_closed``). It is passed through :func:`log_detail` on the way
+  out as well, so even a reason that broke that rule could only ever put
+  ``[A-Za-z0-9_:.-]`` on the line, 80 characters at most.
 
 ``error.read`` lists the ``rows`` reads that answered, in order, which
 the answerer records on :attr:`AskContext.answered_reads`.
@@ -67,6 +76,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -123,9 +133,26 @@ class AskContext:
     # Counts and codes for the question's one log line, which the stream
     # writes with the outcome it actually sent. Never content (rule 1.6).
     report: dict[str, int | str] = field(default_factory=dict)
+    # When the stream's deadline falls, on the ``time.monotonic`` clock: set
+    # by :func:`event_stream` as it opens, so the answerer can tell whether
+    # there is still room for more work.
+    ends_at: float | None = None
 
 
 Answerer = Callable[[AskContext], AsyncIterator[dict[str, Any]]]
+
+MAX_DETAIL_CHARS = 80
+_NOT_DETAIL = re.compile(r"[^A-Za-z0-9_:. -]")
+
+
+def log_detail(text: str) -> str:
+    """``text`` made safe for one ``name=value`` of a log line.
+
+    Only ``[A-Za-z0-9_:. -]`` is kept, a space becomes ``_``, and the result
+    is cut to :data:`MAX_DETAIL_CHARS`. Nothing left is ``-``. So no newline,
+    ``=``, quote or other character can forge a field or a line.
+    """
+    return _NOT_DETAIL.sub("", text).replace(" ", "_")[:MAX_DETAIL_CHARS] or "-"
 
 
 def frame(event: dict[str, Any]) -> bytes:
@@ -337,12 +364,13 @@ async def event_stream(
 ) -> AsyncIterator[bytes]:
     """Yield the stream's bytes for one question, ``done`` always last."""
     started = time.monotonic()
-    end_at = started + deadline
+    end_at = ctx.ends_at = started + deadline
     events = answerer(ctx)
     pending: asyncio.Future[dict[str, Any]] | None = None
     guard = _Guard()
     steps = 0
     outcome = "unavailable"
+    stopped_by = "stream_closed"  # until something else ends the stream
     try:
         # The first byte goes out as the stream opens (§9), before any event,
         # so nothing between here and the browser waits on the answerer.
@@ -351,7 +379,7 @@ async def event_stream(
         while True:
             remaining = end_at - time.monotonic()
             if remaining <= 0:
-                outcome = "timed_out"
+                outcome, stopped_by = "timed_out", "deadline"
                 break
             if pending is None:
                 pending = asyncio.ensure_future(events.__anext__())
@@ -366,24 +394,28 @@ async def event_stream(
             try:
                 event = task.result()
             except StopAsyncIteration:
+                stopped_by = "answerer_ended"
                 break
             except StreamStop as stop:
-                outcome = stop.code
+                outcome, stopped_by = stop.code, stop.reason
                 break
             except asyncio.CancelledError:
                 # The answerer cancelled itself, for example through a task of
                 # its own. A cancellation of this stream arrives at
                 # ``asyncio.wait`` above instead, and propagates.
                 logger.warning("partner ask %s: answerer was cancelled", ctx.jti)
+                stopped_by = "answerer_cancelled"
                 break
             except Exception as exc:
                 logger.warning("partner ask %s: answerer raised %s", ctx.jti, type(exc).__name__)
+                stopped_by = f"answerer_raised:{type(exc).__name__}"
                 break
             framed = guard.frame(event)
             if framed is None:
                 logger.warning(
                     "partner ask %s: answerer gave an event the stream can't send", ctx.jti
                 )
+                stopped_by = "event_not_sendable"
                 break
             chunk, kind = framed
             guard.sent += len(chunk)
@@ -402,6 +434,8 @@ async def event_stream(
         yield frame({"type": "done"})
     finally:
         await _close(events, pending)
+        if outcome != "answer":
+            ctx.report["stop"] = log_detail(stopped_by)
         logger.info(
             "partner ask %s: stream ended %s after %d steps in %d ms%s",
             ctx.jti,

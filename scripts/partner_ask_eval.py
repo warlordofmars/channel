@@ -80,9 +80,12 @@ repository (default: the user cache folder), readable by their owner only.
 A person may correct any run's ``grade`` or ``says_so`` in the JSON, then
 run ``--summarize REPORT`` for the summary and verdict.
 
-**What it prints.** Outcome codes, grades, counts, timings and tokens.
-Never a pass, the shared secret, the cookie, or a local question or answer
-(local questions are shown by position): those reach only the report.
+**What it prints.** Outcome codes, grades, counts, timings and tokens, and
+why a run ended without an answer: the reason codes that refused each try
+(``refused``, ``+`` within a try and ``/`` between tries) and what stopped
+the question (``stop``), both Channel's own codes from the stream's end
+line. Never a pass, the shared secret, the cookie, or a local question or
+answer (local questions are shown by position): those reach only the report.
 
 Examples::
 
@@ -433,6 +436,11 @@ class Run:
     model: str | None = None
     tries: int | None = None
     read_bytes: int | None = None
+    # From the stream's end line: each refused try's codes, and what ended a
+    # question without an answer. Empty when there was none, and in reports
+    # written before they were recorded.
+    refused: str = ""
+    stop: str = ""
     dropped: bool = False  # the stream ended without done
     grade: str | None = None
     says_so: bool | None = None
@@ -766,6 +774,9 @@ def _check_run(n: int, raw: Any, ids: Sequence[str]) -> None:
         raise ReportError(f"run {n}: grade must be right, partial, wrong, miss or null")
     if raw.get("says_so") is not None and type(raw.get("says_so")) is not bool:
         raise ReportError(f"run {n}: says_so must be true, false or null")
+    for name in ("refused", "stop"):
+        if type(raw.get(name, "")) is not str:
+            raise ReportError(f"run {n}: {name} must be text")
 
 
 class Report:
@@ -921,6 +932,13 @@ def _source_text(source: Mapping[str, Any]) -> str:
     )
 
 
+def _why(run: Run) -> list[str]:
+    """Why a run ended as it did, from the stream's end line: codes only."""
+    return [
+        f"{name} {value}" for name, value in (("refused", run.refused), ("stop", run.stop)) if value
+    ]
+
+
 def render_sheet(report: Report) -> str:
     """The Markdown sheet: summary, verdict, then every run with its statements.
 
@@ -965,7 +983,8 @@ def render_sheet(report: Report) -> str:
                 "",
                 f"**Round {run.round}** · {run.outcome} · first step "
                 f"{_seconds(run.first_step_ms)} s · end {_seconds(run.end_ms)} s · "
-                f"tokens {run.tokens:,} · reads {len(run.reads)} ({size:,} bytes)",
+                f"tokens {run.tokens:,} · reads {len(run.reads)} ({size:,} bytes)"
+                + "".join(f" · {part}" for part in _why(run)),
                 "",
                 f"> {run.question}",
                 "",
@@ -1074,6 +1093,8 @@ class StreamReader:
             model=report.get("model"),  # type: ignore[arg-type]
             tries=report.get("tries"),  # type: ignore[arg-type]
             read_bytes=report.get("read_bytes"),  # type: ignore[arg-type]
+            refused=str(report.get("refused", "")),
+            stop=str(report.get("stop", "")),
             dropped=status == 200 and not self.done,
         )
 
@@ -1680,6 +1701,7 @@ def _run_line(label: str, run: Run, repeat: int) -> str:
         f"round {run.round}/{repeat}  {label[:20]:<20} {run.outcome:<14} {grade:<8} "
         f"step {_seconds(run.first_step_ms):>5} s  end {_seconds(run.end_ms):>5} s  "
         f"tokens {run.tokens:>9,}  reads {len(run.reads)}"
+        + "".join(f"  {part}" for part in _why(run))
     )
 
 
