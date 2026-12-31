@@ -2,6 +2,7 @@
 """Unit tests for structured logging helpers."""
 
 import logging
+from pathlib import Path
 
 from channel.logging_config import (
     configure_logging,
@@ -102,3 +103,27 @@ def test_fingerprint_id_differs_between_inputs():
     from channel.logging_config import fingerprint_id
 
     assert fingerprint_id("u1") != fingerprint_id("u2")
+
+
+def test_configure_logging_disables_uvicorn_access_logger():
+    """uvicorn's access line carries the caller's IP, so it must be off (#666)."""
+    access = logging.getLogger("uvicorn.access")
+    was_disabled = access.disabled
+    access.disabled = False
+    try:
+        configure_logging("channel")
+        assert access.disabled is True
+    finally:
+        access.disabled = was_disabled
+
+
+def test_run_sh_starts_uvicorn_without_access_log():
+    """Both deployed Lambda apps start through run.sh (#666)."""
+    run_sh = Path(__file__).resolve().parents[2] / "run.sh"
+    commands = [
+        line
+        for line in run_sh.read_text().splitlines()
+        if line.startswith("exec python -m uvicorn")
+    ]
+    assert len(commands) == 1
+    assert "--no-access-log" in commands[0].split()
