@@ -433,7 +433,7 @@ def test_markup_is_refused(text: str) -> None:
 
 
 def test_plain_symbols_are_not_markup() -> None:
-    assert_ok(check(stmt("Two reviews are open - both < due *.", total("r2", 2)), reads=[R2]))
+    assert_ok(check(stmt("Two reviews are open - and < due *.", total("r2", 2)), reads=[R2]))
 
 
 # --- reads -----------------------------------------------------------------------
@@ -977,7 +977,6 @@ def test_regression_review_count_called_problems() -> None:
         ("Zero reviews are open.", 0),
         ("0 reviews are open.", 0),
         ("1,200 reviews are open.", 1200),
-        ("There are 3 and then 3 reviews.", 3),
     ],
 )
 def test_count_named_for_rows_passes(text: str, value: int) -> None:
@@ -1002,6 +1001,7 @@ def test_count_named_for_rows_passes(text: str, value: int) -> None:
         ("Nothing is open.", 0),
         ("Reviews are open.", 3),
         ("3 of the reviews are open.", 3),
+        ("There are 3 and then 3 reviews.", 3),
     ],
 )
 def test_count_not_named_for_rows_is_refused(text: str, value: int) -> None:
@@ -1064,7 +1064,7 @@ def test_at_least_must_come_right_before_the_number() -> None:
     read = rows_read("r2", total=2, not_compared=4)
     result = check(stmt("At least, two reviews are open.", total("r2", 2)), reads=[read])
     assert_ok(result)  # the comma is not a word
-    result = check(stmt("At the least two reviews are open.", total("r2", 2)), reads=[read])
+    result = check(stmt("Two reviews, at least, are open.", total("r2", 2)), reads=[read])
     assert codes(result) == ["at_least"]
 
 
@@ -1412,31 +1412,44 @@ def test_left_out_marker_in_the_fact_alone_does_not_count() -> None:
 # --- all / every -----------------------------------------------------------------
 
 
-def test_all_about_an_incomplete_read_needs_its_total() -> None:
+def test_all_about_an_incomplete_read_is_refused_even_with_its_total() -> None:
+    """Round 3 (B5): a total no longer supports "all"; only a filtered zero does."""
     read = rows_read("r2", total=5, complete=False)
+    for text, facts in (
+        ("All reviews are open.", [cell("r2", 1, "status", "open")]),
+        ("Every review is open.", [cell("r2", 1, "status", "open")]),
+        ("All 5 reviews are open.", [cell("r2", 1, "status", "open"), total("r2", 5)]),
+    ):
+        result = check(stmt(text, *facts), reads=[read])
+        assert codes(result) == ["none_unsupported", "incomplete_read"], text
+
+
+def test_all_about_a_complete_read_still_needs_a_filtered_zero() -> None:
+    read = rows_read("r2", complete=True)
     result = check(stmt("All reviews are open.", cell("r2", 1, "status", "open")), reads=[read])
-    assert codes(result) == ["incomplete_read"]
-    result = check(stmt("Every review is open.", cell("r2", 1, "status", "open")), reads=[read])
-    assert codes(result) == ["incomplete_read"]
-    assert_ok(
-        check(
-            stmt("All 5 reviews are open.", cell("r2", 1, "status", "open"), total("r2", 5)),
-            reads=[read],
-        )
-    )
-
-
-@pytest.mark.parametrize("complete", [True])
-def test_all_about_a_complete_read_passes(complete: bool) -> None:
-    read = rows_read("r2", complete=complete)
-    assert_ok(check(stmt("All reviews are open.", cell("r2", 1, "status", "open")), reads=[read]))
+    assert codes(result) == ["none_unsupported"]
 
 
 @pytest.mark.parametrize("complete", [None, "true", 1, False])
 def test_complete_must_be_true(complete: Any) -> None:
     read = rows_read("r2", complete=complete)
     result = check(stmt("All reviews are open.", cell("r2", 1, "status", "open")), reads=[read])
-    assert codes(result) == ["incomplete_read"]
+    assert codes(result) == ["none_unsupported", "incomplete_read"]
+
+
+def test_a_universal_word_with_a_zero_total_is_not_an_incomplete_read() -> None:
+    read = rows_read(
+        "r2",
+        [],
+        complete=False,
+        args={
+            "station": "station-a",
+            "id": "table-a",
+            "where": [{"field": "status", "op": "=", "value": "closed"}],
+        },
+    )
+    result = check(stmt("Every review is open: no review is closed.", total("r2", 0)), reads=[read])
+    assert_ok(result)
 
 
 def test_all_inside_a_word_is_not_all() -> None:
@@ -1457,7 +1470,7 @@ def test_unknown_project_is_refused() -> None:
     result = check(
         stmt("It is open.", cell("r2", 1, "title", "project-z"), project="project-z"), reads=[read]
     )
-    assert codes(result) == ["unknown_project"]
+    assert codes(result) == ["unknown_project", "wrong_project"]
 
 
 def test_known_project_passes() -> None:
@@ -2157,7 +2170,7 @@ def test_review_2_empty_quote_is_unlisted(quote: str) -> None:
         ('Its note says "no blockers".', "none_unsupported"),
         ('Its note says "the latest build".', "superlative_unsupported"),
         ('Its note says "due today".', "relative_day"),
-        ('Its note says "all done".', "incomplete_read"),
+        ('Its note says "all done".', "none_unsupported incomplete_read"),
         ('Its note says "shall I look".', "offer"),
         ('Its note says "for project-a".', "project_mention"),
     ],
@@ -2166,7 +2179,7 @@ def test_review_2_claim_words_inside_quotes_still_count(text: str, code: str) ->
     note = text.split('"')[1]
     read = rows_read("r2", [row(1, note=note)], complete=False)
     result = check(stmt(text, cell("r2", 1, "note", note)), reads=[read])
-    assert codes(result) == [code]
+    assert codes(result) == code.split()
 
 
 @pytest.mark.parametrize(
@@ -2296,9 +2309,7 @@ def test_review_6_invisible_or_unassigned_characters_are_shape(char: str) -> Non
     "text",
     [
         "It is a project-a-only item.",
-        "It is for project\u2011a.",
         "It is for project\u2013a.",
-        "It is for project\u2212a.",
     ],
 )
 def test_review_7_project_mention_through_any_dash(text: str) -> None:
@@ -2413,11 +2424,7 @@ def test_review_10_no_later_and_no_longer_claim_none(text: str) -> None:
     [
         "Two reviews are open on example.test.",
         "Two reviews are open on example.xn--p1ai now.",
-        "Two reviews are open on example\u3002test.",
-        "Two reviews are open on example\uff0etest.",
-        "Two reviews are open on example\uff61test.",
-        "Two reviews are open on example\u2024test.",
-        "Two reviews are open on \uff45\uff58\uff41\uff4d\uff50\uff4c\uff45\uff0e\uff54\uff45\uff53\uff54.",
+        "Two reviews are open on \uff45\uff58\uff41\uff4d\uff50\uff4c\uff45.\uff54\uff45\uff53\uff54.",
         "Two reviews are open on localhost:8080.",
         "Two reviews are open on v1.2/docs.",
         "Two reviews are open on 10.0.0.1.",
@@ -2491,11 +2498,9 @@ def test_review_13_sign_is_part_of_the_value() -> None:
 @pytest.mark.parametrize(
     ("text", "value"),
     [
-        ("It is \u00bd done.", 0.5),
-        ("It is 2\u00b2 wide.", 4),
         ("It has \u0663 open.", 3),
-        ("It is part \u216b.", 12),
         ("It has \uff11\uff12 open.", 12),
+        ("It has \U0001d7cf open.", 1),
     ],
 )
 def test_review_13_non_ascii_numerals_are_unlisted(text: str, value: float) -> None:
@@ -2505,10 +2510,13 @@ def test_review_13_non_ascii_numerals_are_unlisted(text: str, value: float) -> N
 
 
 def test_review_13_listed_non_ascii_numerals_pass() -> None:
-    note = "\u0663 open, \u00bd done"
+    note = "\u0663 open, \uff11\uff12 done"
     read = rows_read("r2", [row(1, note=note)])
     assert_ok(
-        check(stmt("It has \u0663 open, \u00bd done.", cell("r2", 1, "note", note)), reads=[read])
+        check(
+            stmt("It has \u0663 open, \uff11\uff12 done.", cell("r2", 1, "note", note)),
+            reads=[read],
+        )
     )
 
 
@@ -2547,3 +2555,620 @@ def test_review_14_listed_scale_word_passes() -> None:
         reads=[read],
     )
     assert_ok(result)
+
+
+# --- round 3: second review and security review (#656) ---------------------------
+
+TITLE1 = cell("r2", 1, "title", "Fix login")
+STATUS1 = cell("r2", 1, "status", "open")
+DUE1 = cell("r2", 1, "due", "Mon 2027-01-11")
+CLOCK_TODAY = clock("r1", "today", TODAY)
+
+
+def test_round3_plain_true_statements_pass() -> None:
+    assert_ok(check(stmt("2 reviews are open.", total("r2", 2)), reads=[R2]))
+    sorted_due = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": ["due"]})
+    assert_ok(check(stmt("The next review is due Mon 2027-01-11.", DUE1), reads=[sorted_due]))
+    assert_ok(check(stmt("Fix login is due Mon 2027-01-11.", TITLE1, DUE1), reads=[R2]))
+
+
+@pytest.mark.parametrize(
+    "char",
+    [
+        "\U0001f51f",  # keycap ten
+        "\U0001f4af",  # hundred points
+        "\uff03",  # full-width #
+        "\uff0a",  # full-width *
+        "\u00ab",  # guillemet
+        "\u00b7",  # middle dot
+        "\u2022",  # bullet
+        "\u00bd",  # one half
+        "\u00b2",  # superscript two
+        "\u216b",  # roman numeral twelve
+        "\u2011",  # non-breaking hyphen
+        "\u2212",  # minus sign
+        "\u3002",  # ideographic full stop
+        "\uff0e",  # full-width full stop
+        "\uff61",  # half-width ideographic full stop
+        "\u2024",  # one dot leader
+        "\u034f",  # combining grapheme joiner
+        "\u115f",  # hangul choseong filler
+        "\u1160",  # hangul jungseong filler
+        "\u17b4",  # khmer vowel inherent
+        "\u180b",  # mongolian variation selector
+        "\u3164",  # hangul filler
+        "\ufe00",  # variation selector 1
+        "\ufe0f",  # variation selector 16
+        "\uffa0",  # half-width hangul filler
+        "\U000e0001",  # language tag
+        "\U000e0100",  # variation selector 17
+    ],
+)
+def test_round3_a1_characters_outside_the_allowlist_are_shape(char: str) -> None:
+    result = check(stmt(f"There are n{char}o open reviews.", STATUS1), reads=[R2])
+    assert result.reasons == (Reason("shape", 1, None),)
+
+
+@pytest.mark.parametrize(
+    "text", ["It is owned by \u0301Zo\u00eb.", "\u0301It is owned by Zo\u00eb."]
+)
+def test_round3_a1_a_combining_mark_outside_a_word_is_shape(text: str) -> None:
+    read = rows_read("r2", [row(1, owner="Zo\u00eb")])
+    result = check(stmt(text, cell("r2", 1, "owner", "Zo\u00eb")), reads=[read])
+    assert result.reasons == (Reason("shape", 1, None),)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is owned by Zo\u00eb \u2013 due Mon 2027-01-11\u2026",
+        "It is owned by Zoe\u0308\u00a0\u2014 \u2018really\u2019 \u201cZo\u00eb\u201d.",
+    ],
+)
+def test_round3_a1_typographic_marks_and_listed_accents_pass(text: str) -> None:
+    read = rows_read("r2", [row(1, owner="Zo\u00eb", note="really", due="Mon 2027-01-11")])
+    facts = (cell("r2", 1, "owner", "Zo\u00eb"), cell("r2", 1, "note", "really"), DUE1)
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("There are n\u043e open reviews.", STATUS1),
+        ("There are n\u03bf open reviews.", STATUS1),
+        ("It is due t\u043eday.", DUE1),
+        ("It is the lat\u0435st review.", DUE1),
+        ("This review is for pr\u043eject-a.", TITLE1),
+        ("It is assigned to \u5f20\u4f1f.", TITLE1),
+        ("It is assigned to \u05d3\u05e0\u05d9.", TITLE1),
+        ("It has the high\u0301est score.", cell("r2", 1, "score", 6.5)),
+        ("\u0418t is open.", STATUS1),
+    ],
+)
+def test_round3_a2_non_ascii_words_are_names(text: str, fact: dict[str, Any]) -> None:
+    result = check(stmt(text, fact), reads=[R2])
+    assert codes(result) == ["unlisted_name"]
+
+
+@pytest.mark.parametrize(
+    ("text", "fact", "code"),
+    [
+        ("It is due \uff54\uff4f\uff44\uff41\uff59.", DUE1, "relative_day"),
+        ("There are \U0001d427\U0001d428 open reviews.", STATUS1, "none_unsupported"),
+        (
+            "It has the \uff48\uff49\uff47\uff48\uff45\uff53\uff54 score.",
+            DUE1,
+            "superlative_unsupported",
+        ),
+    ],
+)
+def test_round3_a3_claim_rules_run_on_the_nfkc_text(
+    text: str, fact: dict[str, Any], code: str
+) -> None:
+    result = check(stmt(text, fact), reads=[R2])
+    assert code in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix login is open. I can also check the other reviews.",
+        "Fix login is open. I can also look at the closed ones.",
+        "Fix login is open. Happy to look into the rest.",
+        "Fix login is open. Would you like more detail?",
+        "Fix login is open. I can dig into the others too.",
+        "Fix login is open. I could pull up the closed reviews.",
+        "Fix login is open. Just ask and I can search further.",
+        "Fix login is open. I can take a look at the others.",
+        "Fix login is open. Feel free to ask me to check more.",
+        "Fix login is open; tell me if you want the closed ones.",
+        "Fix login is open. We'd be happy to review the rest.",
+        "Fix login is open. I am glad to fetch more.",
+        "Fix login is open. I\u2019d show you the rest.",
+        "Fix login is open, glad to help.",
+        "Fix login is open. Do you want the rest?",
+        "Fix login is open. Let me know.",
+    ],
+)
+def test_round3_b1_offers_are_refused(text: str) -> None:
+    assert "offer" in codes(check(stmt(text, TITLE1), reads=[R2]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Two problems were found across two reviews.",
+        "There are 2 reviews with 2 problems.",
+        "Two reviews are open, so two problems remain.",
+    ],
+)
+def test_round3_b2_every_place_with_the_count_names_its_rows(text: str) -> None:
+    assert "count_noun" in codes(check(stmt(text, total("r2", 2)), reads=[R2]))
+
+
+def test_round3_b3_clock_dates_count_only_without_a_cell() -> None:
+    result = check(stmt("Fix login is due today.", TITLE1, CLOCK_TODAY), reads=[R1, R2])
+    assert codes(result) == ["relative_day"]
+    assert_ok(check(stmt("It is due today.", CLOCK_TODAY), reads=[R1]))
+
+
+def test_round3_b4_every_row_date_must_fit_a_relative_word() -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04"), row(2, due="Mon 2027-01-11")])
+    facts = (cell("r2", 1, "due", "Mon 2027-01-04"), cell("r2", 2, "due", "Mon 2027-01-11"))
+    result = check(stmt("They are due today.", *facts), reads=[read])
+    assert codes(result) == ["relative_day"]
+    assert_ok(check(stmt("They are due today and next week.", *facts), reads=[read]))
+
+
+TWO_OPEN = rows_read(
+    "r2",
+    [row(1, status="open"), row(2, status="closed")],
+)
+NONE_CLOSED = rows_read(
+    "r3",
+    [],
+    args={
+        "station": "station-a",
+        "id": "table-a",
+        "where": [{"field": "status", "op": "=", "value": "closed"}],
+    },
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Every review is open.",
+        "Each review is open.",
+        "Both reviews are open.",
+        "All reviews are open.",
+        "Neither review is closed.",
+        "None of the reviews is closed.",
+        "Is any of the reviews closed? It is open.",
+    ],
+)
+def test_round3_b5_universal_words_need_a_filtered_zero(text: str) -> None:
+    result = check(stmt(text, cell("r2", 1, "status", "open")), reads=[TWO_OPEN])
+    assert "none_unsupported" in codes(result)
+
+
+def test_round3_b5_universal_claim_from_an_incomplete_read() -> None:
+    read = rows_read("r2", total=50, complete=False)
+    result = check(stmt("All 50 reviews are open.", total("r2", 50), STATUS1), reads=[read])
+    assert codes(result) == ["none_unsupported", "incomplete_read"]
+
+
+def test_round3_b5_the_honest_wording_passes() -> None:
+    assert_ok(check(stmt("No review is closed.", total("r3", 0)), reads=[NONE_CLOSED]))
+    assert_ok(
+        check(
+            stmt("Every review is open: no review is closed.", total("r3", 0)), reads=[NONE_CLOSED]
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Not a single review is closed.",
+        "Nobody has reviewed it.",
+        "No one has reviewed it.",
+        "It has never been reviewed.",
+        "It is open, nor is it late.",
+        "There isn't an owner.",
+        "There aren't owners.",
+        "There wasn't an owner.",
+        "There weren't owners.",
+        "It was closed without an owner.",
+        "It lacks an owner.",
+        "It is lacking an owner.",
+    ],
+)
+def test_round3_b6_more_none_triggers(text: str) -> None:
+    assert "none_unsupported" in codes(check(stmt(text, STATUS1), reads=[R2]))
+
+
+def test_round3_b6_a_bare_isnt_is_not_a_none_claim() -> None:
+    read = rows_read("r2", [row(1, status="closed")])
+    assert_ok(
+        check(stmt("It isn't open; it is closed.", cell("r2", 1, "status", "closed")), reads=[read])
+    )
+
+
+EMPTY_COLUMN_ZERO = rows_read(
+    "r3",
+    [],
+    empty_columns=["status"],
+    args={
+        "station": "station-a",
+        "id": "table-a",
+        "where": [{"field": "status", "op": "=", "value": "open"}],
+    },
+)
+
+
+@pytest.mark.parametrize(
+    ("text", "fact"),
+    [
+        ("0 reviews are open.", total("r3", 0)),
+        ("There are no more than 0 open reviews.", total("r3", 0)),
+    ],
+)
+def test_round3_b7_a_zero_fact_is_a_none_claim(text: str, fact: dict[str, Any]) -> None:
+    assert "none_unsupported" in codes(check(stmt(text, fact), reads=[EMPTY_COLUMN_ZERO]))
+
+
+def test_round3_b7_a_zero_count_is_a_none_claim() -> None:
+    read = rows_read(
+        "r2",
+        args={"station": "station-a", "id": "table-a", "count_by": "status"},
+        counts=[{"value": "late", "rows": 0}],
+    )
+    assert "none_unsupported" in codes(
+        check(stmt("0 reviews are late.", count("r2", "late", 0)), reads=[read])
+    )
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "best",
+        "worst",
+        "greatest",
+        "maximum",
+        "minimum",
+        "max",
+        "min",
+        "longest",
+        "shortest",
+        "nearest",
+        "farthest",
+        "furthest",
+        "most",
+        "least",
+        "least recent",
+    ],
+)
+def test_round3_b8_more_order_words(word: str) -> None:
+    result = check(stmt(f"It has the {word} score.", cell("r2", 1, "score", 6.5)), reads=[R2])
+    assert "superlative_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Its score is higher than any other review's.",
+        "Its score is higher than all the others.",
+    ],
+)
+def test_round3_b8_comparisons_with_any_or_all_are_order_words(text: str) -> None:
+    assert "superlative_unsupported" in codes(
+        check(stmt(text, cell("r2", 1, "score", 6.5)), reads=[R2])
+    )
+
+
+@pytest.mark.parametrize("sort", [["score"], ["-score"]])
+def test_round3_b8_undirected_words_take_either_sort(sort: list[str]) -> None:
+    read = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": sort})
+    assert_ok(check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[read]))
+    unordered = rows_read(
+        "r2", args={"station": "station-a", "id": "table-a", "sort": sort}, not_ordered=1
+    )
+    result = check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[unordered])
+    assert codes(result) == ["superlative_unsupported"]
+
+
+@pytest.mark.parametrize(
+    ("text", "due", "ok"),
+    [
+        ("It is due tonight.", "Mon 2027-01-04", True),
+        ("It is due tonight.", "Mon 2027-01-11", False),
+        ("It is due the day after tomorrow.", "Wed 2027-01-06", True),
+        ("It is due the day after tomorrow.", "Tue 2027-01-05", False),
+        ("It was due the day before yesterday.", "Sat 2027-01-02", True),
+        ("It was due the day before yesterday.", "Sun 2027-01-03", False),
+        ("It is due this week.", "Sun 2027-01-10", True),
+        ("It is due this week.", "Mon 2027-01-11", False),
+        ("It is due next week.", "Mon 2027-01-11", True),
+        ("It is due next week.", "Sun 2027-01-10", False),
+        ("It was due last week.", "Sun 2027-01-03", True),
+        ("It was due last week.", "Mon 2027-01-04", False),
+        ("It is overdue.", "Sun 2027-01-03", True),
+        ("It is overdue.", "Mon 2027-01-11", False),
+        ("It is past due.", "Mon 2027-01-04", False),
+    ],
+)
+def test_round3_b9_relative_time(text: str, due: str, ok: bool) -> None:
+    read = rows_read("r2", [row(1, due=due)])
+    result = check(stmt(text, cell("r2", 1, "due", due)), reads=[read])
+    assert codes(result) == ([] if ok else ["relative_day"])
+
+
+@pytest.mark.parametrize(
+    "phrase",
+    [
+        "a week ago",
+        "a week from now",
+        "a week from today",
+        "this month",
+        "next month",
+        "last month",
+        "this year",
+        "soon",
+        "recently",
+        "at noon",
+        "at midnight",
+        "this morning",
+        "this afternoon",
+        "this evening",
+    ],
+)
+def test_round3_b9_vague_times_are_refused(phrase: str) -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04")])
+    result = check(
+        stmt(f"It is due {phrase}.", cell("r2", 1, "due", "Mon 2027-01-04")), reads=[read]
+    )
+    assert "relative_day" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A single review is open.",
+        "Only one of them is open.",
+        "A couple of reviews are open.",
+        "A pair of reviews are open.",
+        "It was reopened twice.",
+        "It was reopened thrice.",
+        "It is the third review in the queue.",
+        "It is due on the eleventh.",
+        "It is due on the twenty-first.",
+        "It is due on the thirty-first.",
+        "There are twenty-one reviews.",
+        "Half of the reviews are open.",
+        "The majority of reviews are open.",
+        "A minority of reviews are open.",
+        "The reviews will double.",
+        "The reviews will triple.",
+    ],
+)
+def test_round3_b10_count_words_are_numbers(text: str) -> None:
+    assert "unlisted_number" in codes(check(stmt(text, STATUS1), reads=[R2]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The next one is open.",
+        "This one is open, and that one too.",
+        "It is the first review.",
+        "A few reviews are open; several, and many.",
+    ],
+)
+def test_round3_b10_determiners_and_vague_words_pass(text: str) -> None:
+    assert "unlisted_number" not in codes(check(stmt(text, STATUS1), reads=[R2]))
+
+
+def test_round3_b10_listed_count_words_pass() -> None:
+    read = rows_read("r2", [row(1, note="half done, twice reopened")])
+    fact = cell("r2", 1, "note", "half done, twice reopened")
+    assert_ok(check(stmt("It is half done and was reopened twice.", fact), reads=[read]))
+
+
+SPLIT = rows_read(
+    "r2",
+    [row(1, status="open", project="project-a"), row(2, status="open", project="project-b")],
+    about=BY_COLUMN,
+)
+
+
+def test_round3_b11_a_claim_split_across_statements() -> None:
+    result = check(
+        stmt(
+            "Project Alpha has open reviews.", cell("r2", 1, "status", "open"), project="project-a"
+        ),
+        stmt("It has two open reviews.", total("r2", 2)),
+        reads=[SPLIT],
+    )
+    assert result.reasons == (Reason("project_total_unfiltered", 2, None),)
+
+
+def test_round3_b11_a_statement_without_a_pronoun_keeps_its_own_project() -> None:
+    result = check(
+        stmt(
+            "Project Alpha has open reviews.", cell("r2", 1, "status", "open"), project="project-a"
+        ),
+        stmt("Two reviews are open.", total("r2", 2)),
+        reads=[SPLIT],
+    )
+    assert_ok(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It crashes on iOS.",
+        "It fails on macOS.",
+        "It was sold on eBay.",
+        "IOS is open.",
+        "It fails in some browsers, e.g. Safari.",
+        "It is open, i.e. Gamma has it.",
+        "It is in Table A vs. Gamma.",
+        "It is for Mr. Gamma.",
+        "It is for Dr. Gamma.",
+        "It is for Mrs. Gamma and Ms. Gamma.",
+        "It is late, approx. Gamma.",
+        "It is late etc. Gamma has it.",
+    ],
+)
+def test_round3_b12_names(text: str) -> None:
+    owner = "Mr Mrs Ms Dr"
+    read = rows_read("r2", [row(1, title="Fix login", owner=owner)])
+    result = check(stmt(text, TITLE1, cell("r2", 1, "owner", owner)), reads=[read])
+    assert codes(result) == ["unlisted_name"]
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        ("It is due friday.", [DUE1]),
+        ("It is due Friday, Mon 2027-01-11.", [DUE1]),
+        ("Today is tuesday.", [CLOCK_TODAY]),
+        ("It is 9:30 a.m. Tuesday.", [clock("r1", "now", NOW)]),
+        ("Tuesday is the day.", [DUE1]),
+        ("It is due MONDAY.", [TITLE1, clock("r1", "weekday", "Monday")]),
+    ],
+)
+def test_round3_b12_weekdays_in_any_case(text: str, facts: list[dict[str, Any]]) -> None:
+    assert "unlisted_name" in codes(check(stmt(text, *facts), reads=[R1, R2]))
+
+
+def test_round3_b12_weekday_matches_a_listed_date_prefix_or_the_clock() -> None:
+    assert_ok(check(stmt("It is due monday, Mon 2027-01-11.", DUE1), reads=[R2]))
+    facts = (clock("r1", "weekday", "Monday"), CLOCK_TODAY)
+    assert_ok(check(stmt("Today is monday.", *facts), reads=[R1]))
+    # A weekday is no date: "today" still needs the clock's date.
+    result = check(stmt("Today is monday.", clock("r1", "weekday", "Monday")), reads=[R1])
+    assert codes(result) == ["relative_day"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It was opened in January.",
+        "It was opened in january.",
+        "It was opened on Jan 4.",
+        "It is due march 4th.",
+        "It is due 4 May.",
+        "It was opened in Sept.",
+    ],
+)
+def test_round3_b12_months_are_dates(text: str) -> None:
+    assert "unlisted_date" in codes(check(stmt(text, TITLE1), reads=[R2]))
+
+
+@pytest.mark.parametrize("text", ["It may be open.", "Reviews march on.", "It is open in march."])
+def test_round3_b12_may_and_march_are_words_without_a_number(text: str) -> None:
+    assert_ok(check(stmt(text, STATUS1), reads=[R2]))
+
+
+def test_round3_b12_a_listed_month_passes() -> None:
+    read = rows_read("r2", [row(1, note="opened in January")])
+    assert_ok(
+        check(
+            stmt("It was opened in January.", cell("r2", 1, "note", "opened in January")),
+            reads=[read],
+        )
+    )
+
+
+NO_SCOPE = rows_read("r2", about={"scope": "none"})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "This is for project_a.",
+        "This is for project a.",
+        "This is for projecta.",
+        "This is for project.a.",
+        "This is for projectalpha.",
+        "This is for PROJECT_ALPHA.",
+    ],
+)
+def test_round3_b13_project_words_written_other_ways(text: str) -> None:
+    result = check(stmt(text, TITLE1), reads=[NO_SCOPE])
+    assert codes(result) == ["project_mention"]
+
+
+def test_round3_b14_trailing_zeros_stay_allowed() -> None:
+    assert_ok(check(stmt("Its score is 6.500.", cell("r2", 1, "score", 6.5)), reads=[R2]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is *urgent* now.",
+        "It is _urgent_ now.",
+        "It is ~~done~~ now.",
+        "| Fix login | open |",
+        "It is &lt;b&gt;open.",
+        "It is &#60;b&#62;open.",
+    ],
+)
+def test_round3_b15_more_markup(text: str) -> None:
+    assert "markup" in codes(check(stmt(text, TITLE1), reads=[R2]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open mailto:gamma for it.",
+        "See example[.]com for it.",
+        "See example(.)com for it.",
+        "Mail gamma at example dot com.",
+    ],
+)
+def test_round3_b15_more_web_addresses(text: str) -> None:
+    assert "web_address" in codes(check(stmt(text, TITLE1), reads=[R2]))
+
+
+@pytest.mark.parametrize("text", ["It is 2*3*4 wide.", "It is project_a_only.", "It is a | b."])
+def test_round3_b15_plain_symbols_are_not_markup(text: str) -> None:
+    assert "markup" not in codes(check(stmt(text, TITLE1), reads=[R2]))
+
+
+def test_round3_c1_cell_text_resolves_the_longest_project_word() -> None:
+    projects = (
+        Project(id="project-a", names=("Project Alpha",), stations=("station-a",)),
+        Project(id="project-a-2", names=("Project Alpha Two",), stations=()),
+    )
+    read = rows_read("r2", [row(1, title="project-a-2 launch")], about={"scope": "mixed"})
+    fact = cell("r2", 1, "title", "project-a-2 launch")
+    result = check(stmt("It is open.", fact, project="project-a"), reads=[read], projects=projects)
+    assert codes(result) == ["wrong_project"]
+    result = check(
+        stmt("It is open.", fact, project="project-a-2"), reads=[read], projects=projects
+    )
+    assert_ok(result)
+
+
+def test_round3_c2_listed_text_is_read_with_its_dashes() -> None:
+    read = rows_read("r2", [row(1, change="\u22125 points")])
+    fact = cell("r2", 1, "change", "\u22125 points")
+    assert codes(check(stmt("Its change is 5 points.", fact), reads=[read])) == ["unlisted_number"]
+    assert_ok(check(stmt("Its change is -5 points.", fact), reads=[read]))
+
+
+def test_round3_c3_whitespace_only_is_blank() -> None:
+    read = rows_read("r2", [row(1, note="   "), row(2, note="x")])
+    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[read]))
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_round3_d_a_listed_possessive_lists_its_name(apostrophe: str) -> None:
+    note = f"Gamma{apostrophe}s notes"
+    read = rows_read("r2", [row(1, note=note)])
+    assert_ok(
+        check(stmt("It is for Gamma, in its notes.", cell("r2", 1, "note", note)), reads=[read])
+    )
