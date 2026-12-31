@@ -122,6 +122,26 @@ NUMBER_WORDS: Mapping[str, int] = MappingProxyType(
 ONE_WORD = "one"
 # Channel owns this list: words that render a count of 0.
 ZERO_WORDS = ("no", "zero", "none")
+# Channel owns these lists: magnitude words. Each is an unlisted number unless
+# a listed text value holds that word. The scale words count anywhere ("a
+# hundred", "hundreds of"); the short suffixes only right after a number
+# ("40 k"), since alone they are ordinary letters. Vague words such as
+# "several", "many", "few" and "a lot of" are not numbers, and stay allowed.
+SCALE_WORDS = (
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "trillion",
+    "dozen",
+    "hundreds",
+    "thousands",
+    "millions",
+    "billions",
+    "trillions",
+    "dozens",
+)
+SCALE_SUFFIXES = ("k", "m", "bn")
 
 # Channel owns this list: words that claim there is none.
 NONE_TRIGGERS = (
@@ -136,8 +156,10 @@ NONE_TRIGGERS = (
     "there are no",
     "there were no",
 )
-# Channel owns this list: uses of "no" that claim nothing is there.
-NONE_EXCEPTIONS = ("no longer", "no later", "no more than", "no less than")
+# Channel owns this list: uses of "no" that are a bound, not a claim of none.
+# "no longer" is not here: it claims a change over time, which one read
+# can't support, so it is read as a claim of none.
+NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
 
 # Channel owns these lists: words that claim an order. Ascending means
 # smallest or earliest first; descending means largest or latest first.
@@ -201,33 +223,15 @@ OFFER_PHRASES = (
     "if you would like",
 )
 
-# Channel owns this list: the endings that make a bare domain a web address.
-DOMAIN_ENDINGS = (
-    "com",
-    "net",
-    "org",
-    "io",
-    "dev",
-    "app",
-    "ai",
-    "co",
-    "us",
-    "uk",
-    "gov",
-    "edu",
-    "info",
-    "me",
-)
-
 # --- patterns ---------------------------------------------------------------------
 
 # A letter or digit may not sit right next to a matched word.
 _WORD_BEFORE = r"(?<![^\W_])"
 _WORD_AFTER = r"(?![^\W_])"
-# Project ids hold hyphens, so a project word's edge excludes one too:
-# "project-a" must not match inside "project-ab" or "project-a-2".
-_PROJECT_BEFORE = r"(?<![\w-])"
-_PROJECT_AFTER = r"(?![\w-])"
+# A general project phrase must not run on into a hyphenated word: "the
+# project-a" names project-a, not the hinted project.
+_GENERIC_BEFORE = r"(?<![\w-])"
+_GENERIC_AFTER = r"(?![\w-])"
 
 
 def _phrase(phrase: str) -> str:
@@ -243,18 +247,32 @@ def _any_of(
     return re.compile(f"{before}(?:{body}){after}", re.IGNORECASE)
 
 
-# Control characters (Cc) and the two Unicode line separators (Zl, Zp): a
-# statement is one line, as the swap's project names are.
-_NOT_ONE_LINE = frozenset({"Cc", "Zl", "Zp"})
+# Refused anywhere in a statement's text: control characters (Cc) and the
+# line separators (Zl, Zp), so it is one line; format characters (Cf: zero
+# widths, bidi overrides), surrogates (Cs), private use (Co) and unassigned
+# code points (Cn), which can hide a word from every rule below.
+_REFUSED_IN_TEXT = frozenset({"Cc", "Zl", "Zp", "Cf", "Cs", "Co", "Cn"})
 _READ_ID = re.compile(r"r[0-9]+")
 
+# Web addresses, by shape. Matched against an NFKC copy of the text with
+# the dot look-alikes mapped to ".", so a full-width or ideographic dot
+# can't hide a host.
+_DOT_LOOKALIKES = str.maketrans(dict.fromkeys("\u3002\uff0e\uff61\u2024", "."))
 _WEB = re.compile(
     "|".join(
         (
-            r"[a-z][a-z0-9+.-]*://",
+            r"[a-z][a-z0-9+.-]*://",  # a scheme
             r"www\.",
-            r"[^\s@]+@[^\s@]+\.[^\s@]+",
-            r"(?<![\w.-])(?:[a-z0-9-]+\.)+(?:" + "|".join(DOMAIN_ENDINGS) + r")(?![\w-])",
+            r"[^\s@]+@[^\s@]+\.[^\s@]+",  # an email
+            # a dotted host whose last label is letters, or a punycode label;
+            # 6.5 and 1.2.3 end in digits, so they are numbers
+            r"(?<![\w-])(?:[\w-]+\.)+(?:[^\W\d_]{2,}|xn--[\w-]*)(?![\w-])",
+            # a dotted host holding a letter, with a path
+            r"(?<![\w.-])(?=[\w.-]*[^\W\d_])[\w-]+(?:\.[\w-]+)+/",
+            # a host with a port; it starts with a letter, so 9:30 is a time
+            r"(?<![\w.-])[^\W\d_][\w-]*(?:\.[\w-]+)*:\d+",
+            r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)",  # IPv4
+            r"\[[0-9a-f.]*:[0-9a-f.]*:[0-9a-f.:]*\]",  # bracketed IPv6
         )
     ),
     re.IGNORECASE,
@@ -270,7 +288,13 @@ _DATE = (
     r"(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?!\d)"
 )
 _TIME = r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])"
-_NUMBER = rf"{_WORD_BEFORE}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?%?{_WORD_AFTER}"
+# A leading minus is part of the number when nothing alphanumeric sits right
+# before it: "-5" is minus five, "3-5" is 3 and 5. A number never runs on
+# into ":digits", which is a time ("-05:00" is an offset, not -5).
+_NUMBER = (
+    rf"(?:{_WORD_BEFORE}-)?{_WORD_BEFORE}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?%?"
+    rf"{_WORD_AFTER}(?!:\d)"
+)
 _WORD = r"[^\W_]+(?:['’][^\W_]+)*"
 _TOKEN = re.compile(rf"(?P<date>{_DATE})|(?P<time>{_TIME})|(?P<number>{_NUMBER})|(?P<word>{_WORD})")
 _WORD_RE = re.compile(_WORD)
@@ -281,6 +305,13 @@ _POSSESSIVE = re.compile(r"['’]s$")
 # A date inside a value, for the relative-day rule. ASCII digits only, so
 # date.fromisoformat sees exactly YYYY-MM-DD.
 _ISO_DATE = re.compile(r"(?<![0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
+# The clock part of a datetime: 2027-01-04T09:30:00-05:00 lists 09:30:00 and
+# never its offset.
+_CLOCK_IN_DATE = re.compile(r"T(\d{2}):(\d{2})(?::(\d{2}))?")
+# am or pm right after a time: "9:30 pm", "9:30p.m.", "12:15 AM".
+_AM_PM = re.compile(r"\s*([ap])\.?\s?m\.?(?![^\W_])", re.IGNORECASE)
+_ASCII_DIGIT = re.compile(r"[0-9]")
+_NON_ASCII = re.compile(r"[^\x00-\x7f]")
 
 _NONE = _any_of(NONE_TRIGGERS)
 _NO_EXCEPTION_AFTER = re.compile(
@@ -290,8 +321,6 @@ _NO_EXCEPTION_AFTER = re.compile(
     + _WORD_AFTER,
     re.IGNORECASE,
 )
-_I_FOUND_BEFORE = re.compile(_WORD_BEFORE + r"i\s+found\s+$", re.IGNORECASE)
-_ROW_AFTER = re.compile(r"\s+rows?" + _WORD_AFTER, re.IGNORECASE)
 _WORD_SEARCH_FORM = re.compile(
     r"i\s+found\s+no\s+row\s+that\s+says\s+(?P<quote>\"[^\"]*\"|“[^”]*”)\s*\.?",
     re.IGNORECASE,
@@ -300,7 +329,7 @@ _ASCENDING = _any_of(ASCENDING_WORDS)
 _DESCENDING = _any_of(DESCENDING_WORDS)
 _RELATIVE_DAYS = tuple((_any_of((word,)), offset) for word, offset in RELATIVE_DAYS.items())
 _ALL = _any_of(ALL_WORDS)
-_GENERIC = _any_of(GENERIC_PROJECT_PHRASES, _PROJECT_BEFORE, _PROJECT_AFTER)
+_GENERIC = _any_of(GENERIC_PROJECT_PHRASES, _GENERIC_BEFORE, _GENERIC_AFTER)
 _OFFER = _any_of(OFFER_PHRASES)
 _LEFT_OUT_SAID = re.compile(r"left\s+out", re.IGNORECASE)
 _LONG_DIGIT_RUN = re.compile(r"\d(?:[\s.()+\-]*\d){6,}")
@@ -566,7 +595,7 @@ def _is_text(value: Any) -> bool:
         isinstance(value, str)
         and len(value) <= MAX_TEXT_CHARS
         and value.strip() != ""
-        and not any(unicodedata.category(ch) in _NOT_ONE_LINE for ch in value)
+        and not any(unicodedata.category(ch) in _REFUSED_IN_TEXT for ch in value)
     )
 
 
@@ -690,16 +719,57 @@ def _reach(row: Mapping[str, Any], column: str) -> tuple[list[Any], bool]:
     return nodes, absent
 
 
-def _cell_matches(value: Any, cells: list[Any], absent: bool) -> bool:
-    """A fact's value against a cell: the whole cell, or one element of a list cell."""
-    if value is None and absent:
+def _in_list(value: Any, stored: Any) -> bool:
+    """``value`` equals one element of a list cell."""
+    return isinstance(stored, (list, tuple)) and any(_equal(value, item) for item in stored)
+
+
+def _cell_matches(
+    fact: Fact, row: Mapping[str, Any], args: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """A cell fact against its cell: the whole cell, or one element of a list cell.
+
+    A null fact matches a null that is there. It matches a blank or absent
+    cell only when the column is known for that read, so a model can't cite
+    a made-up column as "nothing there".
+    """
+    column = fact.column or ""
+    cells, absent = _reach(row, column)
+    if fact.value is not None:
+        return any(_equal(fact.value, stored) or _in_list(fact.value, stored) for stored in cells)
+    if any(stored is None or _in_list(None, stored) for stored in cells):
         return True
-    for stored in cells:
-        if _equal(value, stored):
-            return True
-        if isinstance(stored, (list, tuple)) and any(_equal(value, item) for item in stored):
-            return True
-    return False
+    blank = absent or any(isinstance(stored, str) and stored == "" for stored in cells)
+    return blank and _column_known(column, row, args, result)
+
+
+def _column_known(
+    column: str, row: Mapping[str, Any], args: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """The read shows ``column`` exists: asked for, named by the table, or in another row.
+
+    The cited row itself never counts: a blank there is what needs earning.
+    """
+    asked = args.get("columns")
+    about = result.get("about")
+    names = [
+        *(asked if isinstance(asked, (list, tuple)) else ()),
+        about.get("column") if isinstance(about, Mapping) else None,
+        result.get("as_of_column"),
+        *_as_list(result.get("blank_columns")),
+        *_as_list(result.get("empty_columns")),
+    ]
+    if any(isinstance(name, str) and name == column for name in names):
+        return True
+    rows = result.get("rows")
+    return isinstance(rows, (list, tuple)) and any(
+        other is not row and isinstance(other, Mapping) and len(_reach(other, column)[0]) > 0
+        for other in rows
+    )
+
+
+def _as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, (list, tuple)) else []
 
 
 def _truthy(value: Any) -> bool:
@@ -724,6 +794,10 @@ class _Token:
     kind: str  # date | time | number | word
     text: str
     start: int
+
+    @property
+    def end(self) -> int:
+        return self.start + len(self.text)
 
 
 def _tokens(text: str) -> list[_Token]:
@@ -789,7 +863,50 @@ def _whole_word(word: str) -> re.Pattern[str]:
 def _project_word(word: str) -> re.Pattern[str] | None:
     if _WORD_RE.search(word) is None:
         return None  # nothing to match as a word
-    return re.compile(_PROJECT_BEFORE + _phrase(word) + _PROJECT_AFTER, re.IGNORECASE)
+    # Plain edges: "-" is an edge, so "project-a-only" names project-a. The
+    # longest match wins an overlap (see _StatementCheck._project_words).
+    return re.compile(_WORD_BEFORE + _phrase(_dashes(word)) + _WORD_AFTER, re.IGNORECASE)
+
+
+def _dashes(text: str) -> str:
+    """``text`` with every dash (Unicode Pd, and U+2212 minus) as "-". Same length.
+
+    Only non-ASCII characters are looked at: the one ASCII dash is "-".
+    """
+    return _NON_ASCII.sub(_as_dash, text)
+
+
+def _as_dash(match: re.Match[str]) -> str:
+    ch = match.group()
+    return "-" if ch == "\u2212" or unicodedata.category(ch) == "Pd" else ch
+
+
+def _odd_numeral(text: str) -> bool:
+    """``text`` holds a character with a numeric value that isn't an ASCII digit.
+
+    ½, ², ٣, Ⅻ and full-width digits all count. NFKC alone would not do:
+    it turns ½ into 1⁄2.
+    """
+    return any(not "0" <= ch <= "9" and unicodedata.numeric(ch, None) is not None for ch in text)
+
+
+_TimeValue = tuple[int, int, int | None]  # hour, minute, second
+
+
+def _time_value(text: str, after: str) -> tuple[_TimeValue | None, int]:
+    """A time token as 24-hour (hour, minute, second), and the length of an am/pm after it.
+
+    An hour outside 1 to 12 before am or pm is no time at all (None).
+    """
+    parts = [int(part) for part in text.split(":")]
+    second = parts[2] if len(parts) > 2 else None
+    suffix = _AM_PM.match(after)
+    if suffix is None:
+        return (parts[0], parts[1], second), 0
+    if not 1 <= parts[0] <= 12:
+        return None, suffix.end()
+    hour = parts[0] % 12 + (12 if suffix.group(1).lower() == "p" else 0)
+    return (hour, parts[1], second), suffix.end()
 
 
 def _parse_date(text: str) -> date | None:
@@ -844,7 +961,7 @@ def _cite(fact: Fact, position: int, context: _Context) -> _Cite:
     row = _find_row(result, fact.row) if result is not None and fact.row is not None else None
     if read.tool == "map" and fact.kind != "clock":
         problem: str | None = "map_not_source"
-    elif result is None or not _matches(fact, result, row):
+    elif result is None or not _matches(fact, result, row, args):
         problem = "fact_mismatch"
     else:
         problem = None
@@ -861,12 +978,11 @@ def _find_row(result: Mapping[str, Any], ref: str) -> Mapping[str, Any] | None:
     return None
 
 
-def _matches(fact: Fact, result: Mapping[str, Any], row: Mapping[str, Any] | None) -> bool:
+def _matches(
+    fact: Fact, result: Mapping[str, Any], row: Mapping[str, Any] | None, args: Mapping[str, Any]
+) -> bool:
     if fact.kind == "cell":
-        if row is None or fact.column is None:
-            return False
-        values, absent = _reach(row, fact.column)
-        return _cell_matches(fact.value, values, absent)
+        return row is not None and _cell_matches(fact, row, args, result)
     if fact.kind == "total":
         stored = _num(result.get("total"))
         return stored is not None and stored == _num(fact.value)
@@ -902,18 +1018,21 @@ class _StatementCheck:
         self.position = position
         self.context = context
         self.reasons: list[Reason] = []
-        text = statement.text
+        # One copy of the text, with every dash as "-", for every word and
+        # phrase match below. It keeps each position of the original.
+        text = _dashes(statement.text)
         self.text = text
         self.quotes = [match.group()[1:-1] for match in _QUOTE.finditer(text)]
-        # Quoted words are checked as quotes, never again as numbers, dates or
-        # names, nor read as claims ("none", "latest", "all").
+        # Quoted words are checked as quotes, and never again as numbers, dates
+        # or names. The claim words ("none", "latest", "today", "all", offers,
+        # project words) are still read inside quotes.
         self.masked = _QUOTE.sub(_blank_out, text)
         self.tokens = _tokens(self.masked)
         first = _FIRST_WORD.search(text)
         self.first_start = first.start() if first else -1
         self.cites = [_cite(fact, i, context) for i, fact in enumerate(statement.facts, start=1)]
         self.nouns = self._nouns()
-        self.listed_strings, self.listed_numbers = self._listed()
+        self.listed_strings, self.listed_numbers, self.listed_times = self._listed()
         self.titles = [
             title
             for cite in self.cites
@@ -922,19 +1041,17 @@ class _StatementCheck:
         form = _WORD_SEARCH_FORM.fullmatch(text.strip())
         self.form_words = _norm(form.group("quote")[1:-1]) if form else None
         self.none_claimed = self.form_words is None and self._none_triggered()
-        self.ascending = _ASCENDING.search(self.masked) is not None
-        self.descending = _DESCENDING.search(self.masked) is not None
-        self.mentioned, project_spans = self._project_mentions()
-        self.generic_spans = [match.span() for match in _GENERIC.finditer(text)]
+        self.ascending = _ASCENDING.search(text) is not None
+        self.descending = _DESCENDING.search(text) is not None
         # Project words are left to the project rules: a digit in a project's
         # id or name is not a number, nor its capital a name.
-        self.project_word_spans = [*project_spans, *self.generic_spans]
+        self.mentioned, self.generic, self.project_word_spans = self._project_words()
 
     def add(self, code: str, fact: int | None = None) -> None:
         self.reasons.append(Reason(code, self.position, fact))
 
     def run(self) -> list[Reason]:
-        if _WEB.search(self.text):
+        if _WEB.search(unicodedata.normalize("NFKC", self.text.translate(_DOT_LOOKALIKES))):
             self.add("web_address")
         if _MARKUP.search(self.text):
             self.add("markup")
@@ -964,9 +1081,11 @@ class _StatementCheck:
                     nouns.append(noun)
         return nouns
 
-    def _listed(self) -> tuple[list[str], set[Decimal]]:
+    def _listed(self) -> tuple[list[str], set[Decimal], set[_TimeValue]]:
+        """The statement's listed text values, numbers and times."""
         strings: list[str] = []
         numbers: set[Decimal] = set()
+        times: set[_TimeValue] = set()
         for cite in self.cites:
             for leaf in [*_leaves(cite.fact.value), cite.fact.key]:
                 if isinstance(leaf, str):
@@ -976,45 +1095,84 @@ class _StatementCheck:
         strings = list(dict.fromkeys(strings))  # one scan per distinct text
         for text in strings:
             tokens = _tokens(text)
-            for index in range(len(tokens)):
+            for index, token in enumerate(tokens):
                 number = _token_number(tokens, index, self.nouns)
                 if number is not None:
                     numbers.add(number)
-        return strings, numbers
+                # A time comes from a datetime's clock part or a time of its
+                # own; an offset like -05:00 is never one.
+                clock = _CLOCK_IN_DATE.search(token.text) if token.kind == "date" else None
+                if clock is not None:
+                    hour, minute, second = clock.groups()
+                    times.add((int(hour), int(minute), int(second) if second else None))
+                elif token.kind == "time":
+                    time, _ = _time_value(token.text, text[token.end :])
+                    if time is not None:
+                        times.add(time)
+        return strings, numbers, times
 
     # --- nothing unlisted ---
 
     def _unlisted(self) -> None:
         found: set[str] = set()
+        skip_until = -1  # the end of an am/pm read as part of the time before it
         for index, token in enumerate(self.tokens):
-            if any(start <= token.start < end for start, end in self.project_word_spans):
+            if token.start < skip_until or any(
+                start <= token.start < end for start, end in self.project_word_spans
+            ):
                 continue
-            if token.kind == "date":
+            if _odd_numeral(token.text):
+                if not self._listed_word(token.text):
+                    found.add("unlisted_number")
+            elif token.kind == "date":
                 if not any(token.text in text for text in self.listed_strings):
                     found.add("unlisted_date")
             elif token.kind == "time":
-                if not self._time_listed(token.text):
+                time, suffix = _time_value(token.text, self.masked[token.end :])
+                skip_until = token.end + suffix
+                if time is None or not self._time_listed(time):
                     found.add("unlisted_date")
             else:
                 number = _token_number(self.tokens, index, self.nouns)
                 if number is not None:
                     if number not in self.listed_numbers:
                         found.add("unlisted_number")
+                elif _ASCII_DIGIT.search(token.text) or self._is_magnitude(index):
+                    # 40k, 10am, v2, 3rd; or "hundred" after a number
+                    if not self._listed_word(token.text):
+                        found.add("unlisted_number")
                 elif self._is_unlisted_name(token):
                     found.add("unlisted_name")
-        if self.form_words is None:  # the word-search form's quote is the search words
-            listed = [_norm(text) for text in self.listed_strings]
-            if any(not any(_norm(quote) in text for text in listed) for quote in self.quotes):
-                found.add("unlisted_quote")
+        # The word-search form's quote is the search words, checked by the none rule.
+        if self.form_words is None and self.quotes:
+            listed = [_norm(_dashes(text)) for text in self.listed_strings]
+            for words in dict.fromkeys(_norm(quote) for quote in self.quotes):
+                pattern = re.compile(_WORD_BEFORE + re.escape(words) + _WORD_AFTER)
+                if not words or not any(words in text and pattern.search(text) for text in listed):
+                    found.add("unlisted_quote")
         for code in ("unlisted_number", "unlisted_date", "unlisted_name", "unlisted_quote"):
             if code in found:
                 self.add(code)
 
-    def _time_listed(self, time: str) -> bool:
-        hour, rest = time.split(":", 1)
-        hour = hour.lstrip("0") or "0"
-        pattern = re.compile(r"(?<!\d)0?" + re.escape(hour) + ":" + re.escape(rest) + r"(?!\d)")
+    def _time_listed(self, time: _TimeValue) -> bool:
+        """A listed time with that hour and minute, and that second when one is given."""
+        hour, minute, second = time
+        return any(
+            (hour, minute) == (listed_hour, listed_minute) and second in (None, listed_second)
+            for listed_hour, listed_minute, listed_second in self.listed_times
+        )
+
+    def _listed_word(self, word: str) -> bool:
+        pattern = _whole_word(word)
         return any(pattern.search(text) for text in self.listed_strings)
+
+    def _is_magnitude(self, index: int) -> bool:
+        """A scale word anywhere, or a short suffix right after a number."""
+        word = self.tokens[index].text.casefold()
+        if word in SCALE_WORDS:
+            return True
+        before = self.tokens[index - 1] if index > 0 else None
+        return word in SCALE_SUFFIXES and before is not None and _is_number_like(before)
 
     def _is_unlisted_name(self, token: _Token) -> bool:
         word = token.text
@@ -1060,13 +1218,11 @@ class _StatementCheck:
     # --- none ---
 
     def _none_triggered(self) -> bool:
-        for match in _NONE.finditer(self.masked):
-            if match.group().casefold().endswith("no"):
-                after = self.masked[match.end() :]
-                if _NO_EXCEPTION_AFTER.match(after):
-                    continue
-                if _I_FOUND_BEFORE.search(self.masked[: match.start()]) and _ROW_AFTER.match(after):
-                    continue
+        """A claim of none. Only the exact word-search form is exempt, and the caller checks it."""
+        for match in _NONE.finditer(self.text):
+            ends_in_no = match.group().casefold().endswith("no")
+            if ends_in_no and _NO_EXCEPTION_AFTER.match(self.text[match.end() :]):
+                continue
             return True
         return False
 
@@ -1101,20 +1257,32 @@ class _StatementCheck:
 
     def _relative_days(self) -> None:
         for pattern, offset in _RELATIVE_DAYS:
-            if pattern.search(self.masked) and not self._day_fits(offset):
+            if pattern.search(self.text) and not self._day_fits(offset):
                 self.add("relative_day")
 
     def _day_fits(self, offset: int) -> bool:
+        """A listed date is that day by its read's clock.
+
+        When the statement lists a date from a row, that date must fit: a
+        cited clock only says what today is, not that the row is due today.
+        Clock dates count only when no row date is listed.
+        """
+        dated = self._dates(clock=False) or self._dates(clock=True)
+        return any(today is not None and (day - today).days == offset for today, day in dated)
+
+    def _dates(self, clock: bool) -> list[tuple[date | None, date]]:
+        """Each listed date of the clock facts (or of the others), with its read's today."""
+        dated: list[tuple[date | None, date]] = []
         for cite in self.cites:
-            today = _clock_today(cite.result)
-            if today is None:
+            if (cite.fact.kind == "clock") != clock:
                 continue
+            today = _clock_today(cite.result)
             for text in _strings([cite.fact.value, cite.fact.key]):
                 for match in _ISO_DATE.finditer(text):
                     day = _parse_date(match.group())
-                    if day is not None and (day - today).days == offset:
-                        return True
-        return False
+                    if day is not None:
+                        dated.append((today, day))
+        return dated
 
     # --- left-out numbers ---
 
@@ -1130,7 +1298,7 @@ class _StatementCheck:
     # --- all, every ---
 
     def _incomplete(self) -> None:
-        if _ALL.search(self.masked) is None:
+        if _ALL.search(self.text) is None:
             return
         totals = {cite.fact.read for cite in self.cites if cite.fact.kind == "total"}
         for cite in self.cites:
@@ -1141,16 +1309,28 @@ class _StatementCheck:
 
     # --- projects ---
 
-    def _project_mentions(self) -> tuple[list[str], list[tuple[int, int]]]:
-        mentioned: list[str] = []
-        spans: list[tuple[int, int]] = []
+    def _project_words(self) -> tuple[list[str], bool, list[tuple[int, int]]]:
+        """Projects named in the text, whether a general word is used, and their spans.
+
+        Ids, names and general phrases compete for the text: the longest
+        match wins an overlap, so "project-a-2" (an id) beats "project-a", and
+        "the Project Alpha" is a name, not "the project". Matches with exactly
+        the same span are all kept: two projects with one name are both named.
+        """
+        found: list[tuple[int, int, str | None]] = []  # None: a general phrase
         for project in self.context.projects:
             for word in (project.id, *project.names):
                 pattern = _project_word(word)
                 for match in pattern.finditer(self.text) if pattern else ():
-                    mentioned.append(project.id)
-                    spans.append(match.span())
-        return mentioned, spans
+                    found.append((match.start(), match.end(), project.id))
+        found.extend((m.start(), m.end(), None) for m in _GENERIC.finditer(self.text))
+        kept: list[tuple[int, int, str | None]] = []
+        for start, end, owner in sorted(found, key=_longest_first):
+            if all((start, end) == (s, e) or end <= s or start >= e for s, e, _ in kept):
+                kept.append((start, end, owner))
+        mentioned = [owner for _, _, owner in kept if owner is not None]
+        generic = any(owner is None for _, _, owner in kept)
+        return mentioned, generic, [(start, end) for start, end, _ in kept]
 
     def _projects(self) -> None:
         declared = self.statement.project
@@ -1161,7 +1341,7 @@ class _StatementCheck:
         for group in self._rows_groups():
             scope, detail = _scope(group[0].rows_result)
             if scope == "none":
-                wrong |= declared is not None or bool(self.generic_spans)
+                wrong |= declared is not None or self.generic
             elif declared is None:
                 continue  # every other scope allows a statement about no project
             elif scope == "one":
@@ -1176,9 +1356,14 @@ class _StatementCheck:
                     or _counted_for(group, detail, declared)
                 )
             elif scope == "mixed":
-                wrong |= not any(
-                    cite.fact.kind == "cell" and self._holds_project(cite, declared)
-                    for cite in group
+                # No total or count, since no column says which rows are the
+                # project's; and every cited row names the project itself.
+                cells = [cite for cite in group if cite.fact.kind == "cell"]
+                named_rows = {c.fact.row for c in cells if self._holds_project(c, declared)}
+                wrong |= (
+                    not cells
+                    or any(cite.fact.kind in ("total", "count") for cite in group)
+                    or any(cite.fact.row not in named_rows for cite in cells)
                 )
             else:
                 wrong = True  # an odd ``about`` can't be matched to a project
@@ -1188,7 +1373,7 @@ class _StatementCheck:
             self.add("project_total_unfiltered")
         named = list(self.mentioned)
         unresolved = False
-        if self.generic_spans:
+        if self.generic:
             hint = self.context.station_hint
             owners = [p.id for p in projects if hint is not None and hint in p.stations]
             if len(owners) == 1:
@@ -1221,7 +1406,8 @@ class _StatementCheck:
             if project.id == project_id:
                 words.extend(project.names)
         patterns = [p for p in (_project_word(word) for word in words) if p is not None]
-        return any(p.search(text) for p in patterns for text in cite.stored_strings())
+        texts = [_dashes(text) for text in cite.stored_strings()]
+        return any(p.search(text) for p in patterns for text in texts)
 
 
 # --- rule helpers ------------------------------------------------------------------
@@ -1312,6 +1498,23 @@ def _filtered_to(args: Mapping[str, Any], column: str, project: str) -> bool:
 
 
 def _counted_for(group: list[_Cite], column: str, project: str) -> bool:
-    return group[0].args.get("count_by") == column and any(
-        cite.fact.kind == "count" and cite.fact.key == project for cite in group
+    """The ``count_by`` route: counted by the project column, and every number
+    cited from that read is the declared project's own count. The read's
+    total, or another project's count, is not about that project."""
+    tallies = [cite.fact for cite in group if cite.fact.kind in ("total", "count")]
+    return (
+        group[0].args.get("count_by") == column
+        and len(tallies) > 0
+        and all(fact.kind == "count" and fact.key == project for fact in tallies)
     )
+
+
+def _longest_first(match: tuple[int, int, str | None]) -> tuple[int, int]:
+    start, end, _ = match
+    return -(end - start), start
+
+
+def _is_number_like(token: _Token) -> bool:
+    """A token a magnitude word can scale: digits, or a number word including "one"."""
+    word = token.text.casefold()
+    return token.kind == "number" or word in NUMBER_WORDS or word == ONE_WORD
