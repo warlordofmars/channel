@@ -35,6 +35,7 @@ channel/
 │       │   ├── swap.py        # Pass 1 → pass 2 at the partner, server to server (§3)
 │       │   ├── read_client.py # The partner's read-only MCP address: tools/list + ≤12 reads, one at a time (§4)
 │       │   ├── stream.py      # The event stream (§7): step* → answer|error → done, keep-alive, 100 s deadline
+│       │   ├── answer_check.py # Plain-code check of a submit_answer call against this question's reads (#656)
 │       │   ├── errors.py      # Pre-stream refusals and stream error codes (§8)
 │       │   ├── settings.py    # The partner's private settings from one SSM entry; fails closed to "off"
 │       │   └── pass_check.py  # Strict ES256 verifier for the partner's one-question pass + key-set cache
