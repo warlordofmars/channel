@@ -28,6 +28,30 @@ stream enforces the order whatever the answerer does:
 
 ``error.read`` lists the ``rows`` reads that answered, in order, which
 the answerer records on :attr:`AskContext.answered_reads`.
+
+**The partner app's limits (#662).** The app shows anything outside them
+as "can't be reached", so each event is checked and rebuilt from exactly
+the fields §7 names before it is sent; one that can't be made valid ends
+the stream as ``unavailable``:
+
+- a ``step`` introduces the next read id (r1, r2 and on, so ids stay far
+  under 16 characters), with a ``tool`` of ``map`` or ``rows``, and a
+  ``station`` and ``dataset`` of 1 to 64 characters (a ``map`` step's are
+  null, or a station key); at most :data:`MAX_STEPS` steps;
+- an ``answer`` has 1 to 8 statements of 1 to 400 characters, each with
+  at least one source, no two alike. A source names a read a step
+  introduced, with that step's ``tool``, ``station`` and ``dataset``. A
+  ``rows`` source has every §7 field, typed as §7 says, and its title is
+  cut to :data:`MAX_TITLE_CHARS`; a ``map`` source is exactly ``read``,
+  ``tool`` and ``now``. ``given`` may exceed ``total``: §7 defines it as
+  the sum of ``counts[].rows``, which can pass ``total`` when a counted
+  column holds several values per row;
+- ``error.read`` keeps only entries for ``rows`` reads a step introduced,
+  with that step's station and dataset, once each, titles cut likewise;
+- no event over :data:`MAX_EVENT_BYTES`, and the stream as a whole under
+  :data:`MAX_STREAM_BYTES`, with room always kept for the closing
+  ``error`` and ``done``. Sizes are read in decimal kilobytes, the
+  stricter reading of the app's "256 KB" and "1 MB".
 """
 
 from __future__ import annotations
@@ -36,7 +60,7 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -51,6 +75,31 @@ logger = get_logger(__name__)
 KEEPALIVE_SECONDS = 15.0
 ANSWER_DEADLINE_SECONDS = 100.0
 KEEPALIVE = b": keep-alive\n\n"
+
+# The partner app's limits on what Channel streams (#662).
+MAX_STEPS = 40
+MAX_EVENT_BYTES = 256_000
+MAX_STREAM_BYTES = 1_000_000
+# Kept free for the closing ``error`` and ``done``: at most 40 ``error.read``
+# entries of 64 + 64 + 200 characters, up to four UTF-8 bytes each.
+CLOSING_RESERVE_BYTES = 64_000
+MAX_KEY_CHARS = 64
+MAX_TITLE_CHARS = 200
+MAX_STATEMENTS = 8
+MAX_TEXT_CHARS = 400
+_ROWS_SOURCE_FIELDS = (
+    "read",
+    "tool",
+    "station",
+    "dataset",
+    "title",
+    "updated_at",
+    "ref",
+    "as_of",
+    "complete",
+    "given",
+    "total",
+)
 
 
 @dataclass
@@ -74,33 +123,166 @@ def frame(event: dict[str, Any]) -> bytes:
     return b"data: " + body.encode("utf-8") + b"\n\n"
 
 
-def _error(code: str, ctx: AskContext) -> bytes:
+def _is_key(value: Any) -> bool:
+    return isinstance(value, str) and 1 <= len(value) <= MAX_KEY_CHARS
+
+
+def _is_count(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _is_text_or_null(value: Any) -> bool:
+    return value is None or isinstance(value, str)
+
+
+class _Guard:
+    """Holds one stream to the partner app's limits: see the module docstring."""
+
+    def __init__(self) -> None:
+        # Each introduced read id: its tool, station and dataset.
+        self.steps: dict[str, tuple[str, str | None, str | None]] = {}
+        self.sent = 0
+
+    def _step(self, event: dict[str, Any]) -> dict[str, Any] | None:
+        if len(self.steps) >= MAX_STEPS or event.get("read") != f"r{len(self.steps) + 1}":
+            return None
+        tool, station = event.get("tool"), event.get("station", 0)
+        dataset = event.get("dataset", 0)
+        if tool == "map":
+            valid = (station is None or _is_key(station)) and dataset is None
+        else:
+            valid = tool == "rows" and _is_key(station) and _is_key(dataset)
+        if not valid:
+            return None
+        return {
+            "type": "step",
+            "read": event["read"],
+            "tool": tool,
+            "station": station,
+            "dataset": dataset,
+        }
+
+    def _source(self, raw: Any) -> dict[str, Any] | None:
+        if not isinstance(raw, dict) or not isinstance(raw.get("read"), str):
+            return None
+        step = self.steps.get(raw["read"])
+        if step is None or raw.get("tool") != step[0]:
+            return None
+        if step[0] == "map":
+            now = raw.get("now")
+            return (
+                {"read": raw["read"], "tool": "map", "now": now} if isinstance(now, str) else None
+            )
+        if not (
+            all(name in raw for name in _ROWS_SOURCE_FIELDS)
+            and (raw["station"], raw["dataset"]) == step[1:]
+            and isinstance(raw["title"], str)
+            and isinstance(raw["updated_at"], str)
+            and _is_text_or_null(raw["ref"])
+            and _is_text_or_null(raw["as_of"])
+            and type(raw["complete"]) is bool
+            and _is_count(raw["given"])
+            and _is_count(raw["total"])
+        ):
+            return None
+        source = {name: raw[name] for name in _ROWS_SOURCE_FIELDS}
+        source["title"] = raw["title"][:MAX_TITLE_CHARS]
+        return source
+
+    def _statement(self, raw: Any) -> dict[str, Any] | None:
+        if not isinstance(raw, dict):
+            return None
+        text, partial, sources = raw.get("text"), raw.get("partial"), raw.get("sources")
+        if not (
+            isinstance(text, str)
+            and 1 <= len(text) <= MAX_TEXT_CHARS
+            and type(partial) is bool
+            and isinstance(sources, list)
+            and sources
+        ):
+            return None
+        kept: list[dict[str, Any]] = []
+        for raw_source in sources:
+            source = self._source(raw_source)
+            if source is None:
+                return None
+            if source not in kept:
+                kept.append(source)
+        return {"text": text, "partial": partial, "sources": kept}
+
+    def _answer(self, event: dict[str, Any]) -> dict[str, Any] | None:
+        raw = event.get("statements")
+        if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_STATEMENTS:
+            return None
+        statements = [self._statement(item) for item in raw]
+        if any(statement is None for statement in statements):
+            return None
+        return {"type": "answer", "statements": statements}
+
+    def frame(self, event: Any) -> tuple[bytes, str] | None:
+        """A ``step`` or ``answer`` made valid and framed, or ``None`` if it can't be.
+
+        Framing happens before anything is sent, so an event that can't be
+        serialised (a lone surrogate, an object JSON can't hold) ends the
+        stream as ``unavailable`` rather than escaping after it has started.
+        """
+        if not isinstance(event, dict) or event.get("type") not in ("step", "answer"):
+            return None
+        kind = event["type"]
+        valid = self._step(event) if kind == "step" else self._answer(event)
+        if valid is None:
+            return None
+        try:
+            chunk = frame(valid)
+        except (TypeError, ValueError):
+            return None
+        if not self.fits(chunk):
+            return None
+        if kind == "step":
+            self.steps[valid["read"]] = (valid["tool"], valid["station"], valid["dataset"])
+        return chunk, kind
+
+    def fits(self, chunk: bytes) -> bool:
+        """Whether ``chunk`` may go out and still leave room to close the stream."""
+        total = self.sent + len(chunk) + CLOSING_RESERVE_BYTES
+        return len(chunk) <= MAX_EVENT_BYTES and total <= MAX_STREAM_BYTES
+
+    def links(self, entries: Sequence[Any]) -> list[dict[str, Any]]:
+        """§7's ``error.read``: well-formed entries for introduced ``rows`` reads, once each."""
+        out: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("read"), str):
+                continue
+            read = entry["read"]
+            step = self.steps.get(read)
+            if (
+                step is None
+                or step[0] != "rows"
+                or any(link["read"] == read for link in out)
+                or (entry.get("station"), entry.get("dataset")) != step[1:]
+                or not isinstance(entry.get("title"), str)
+            ):
+                continue
+            out.append(
+                {
+                    "read": read,
+                    "station": step[1],
+                    "dataset": step[2],
+                    "title": entry["title"][:MAX_TITLE_CHARS],
+                }
+            )
+        return out
+
+
+def _error(code: str, ctx: AskContext, guard: _Guard) -> bytes:
     return frame(
         {
             "type": "error",
             "code": code,
             "retryable": STREAM_CODES[code],
-            "read": list(ctx.answered_reads),
+            "read": guard.links(ctx.answered_reads),
         }
     )
-
-
-def _framed(event: Any) -> tuple[bytes, str] | None:
-    """A ``step`` or ``answer`` framed for sending, or ``None`` for anything else.
-
-    Framing happens before anything is sent, so an event that can't be
-    serialised (a lone surrogate, an object JSON can't hold) ends the
-    stream as ``unavailable`` rather than escaping after it has started.
-    """
-    if not isinstance(event, dict):
-        return None
-    kind = event.get("type")
-    if kind not in ("step", "answer"):
-        return None
-    try:
-        return frame(event), kind
-    except (TypeError, ValueError):
-        return None
 
 
 async def _close(
@@ -128,11 +310,13 @@ async def event_stream(
     end_at = started + deadline
     events = answerer(ctx)
     pending: asyncio.Future[dict[str, Any]] | None = None
+    guard = _Guard()
     steps = 0
     outcome = "unavailable"
     try:
         # The first byte goes out as the stream opens (§9), before any event,
         # so nothing between here and the browser waits on the answerer.
+        guard.sent += len(KEEPALIVE)
         yield KEEPALIVE
         while True:
             remaining = end_at - time.monotonic()
@@ -144,6 +328,8 @@ async def event_stream(
             done, _ = await asyncio.wait({pending}, timeout=min(keepalive, remaining))
             if not done:
                 if end_at - time.monotonic() > 0:
+                    # A few bytes every 15 s: far inside the closing reserve.
+                    guard.sent += len(KEEPALIVE)
                     yield KEEPALIVE
                 continue
             task, pending = pending, None
@@ -163,20 +349,21 @@ async def event_stream(
             except Exception as exc:
                 logger.warning("partner ask %s: answerer raised %s", ctx.jti, type(exc).__name__)
                 break
-            framed = _framed(event)
+            framed = guard.frame(event)
             if framed is None:
                 logger.warning(
                     "partner ask %s: answerer gave an event the stream can't send", ctx.jti
                 )
                 break
             chunk, kind = framed
+            guard.sent += len(chunk)
             yield chunk
             if kind == "answer":
                 outcome = "answer"
                 break
             steps += 1
         if outcome != "answer":
-            yield _error(outcome, ctx)
+            yield _error(outcome, ctx, guard)
         yield frame({"type": "done"})
     finally:
         await _close(events, pending)

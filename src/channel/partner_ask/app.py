@@ -8,7 +8,7 @@ The partner's browser sends one question with pass 1. This app:
 3. checks pass 1 (#655)
 4. applies the per-person backstop (§9)
 5. swaps pass 1 for pass 2 at the partner (§3)
-6. opens the event stream (§7)
+6. opens the event stream (§7), where the ask agent answers (#662)
 
 Refusals before the stream opens follow §8's order and are ordinary JSON
 answers. Everything after that is an ``error`` event in the stream.
@@ -43,19 +43,18 @@ import os
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable
-from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from channel.logging_config import configure_logging, get_logger
+from channel.partner_ask.agent import ask_answerer
 from channel.partner_ask.errors import (
     ASK_OFF,
     PASS_INVALID,
     UNAVAILABLE,
     Refusal,
     Refused,
-    StreamStop,
     too_many,
 )
 from channel.partner_ask.pass_check import (
@@ -96,19 +95,8 @@ def _ssm_param(name: str) -> str:  # pragma: no cover - AWS boundary, stubbed in
     return str(resp["Parameter"]["Value"])
 
 
-async def stand_in_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
-    """Until CH-5 (#662): prove pass 2 and the tools, then say it can't answer.
-
-    ``tools/list`` runs for real, so a dev test between the two apps
-    checks the swap, pass 2 and the partner's tool shapes before any model
-    is involved. The route ships turned off, so only such tests reach this.
-    """
-    await ctx.reads.list_tools()
-    raise StreamStop("not_supported", "the ask agent is not built yet")
-    yield {}  # pragma: no cover - makes this an async generator
-
-
-_answerer: Answerer = stand_in_answerer
+# The answerer behind the stream (#662). Tests swap in their own here.
+_answerer: Answerer = ask_answerer
 
 
 class _State:

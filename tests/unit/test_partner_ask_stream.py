@@ -49,8 +49,26 @@ def _events(chunks: list[bytes]) -> list[dict[str, Any] | str]:
     return out
 
 
-STEP = {"type": "step", "read": "r1", "tool": "map", "station": None, "dataset": None}
-ANSWER = {"type": "answer", "statements": [{"text": "t", "partial": False, "sources": []}]}
+STEP = {"type": "step", "read": "r1", "tool": "rows", "station": "station-a", "dataset": "table-a"}
+MAP_STEP = {"type": "step", "read": "r1", "tool": "map", "station": None, "dataset": None}
+SOURCE: dict[str, Any] = {
+    "read": "r1",
+    "tool": "rows",
+    "station": "station-a",
+    "dataset": "table-a",
+    "title": "Table A",
+    "updated_at": "Mon 2027-01-04T09:00:00-05:00",
+    "ref": None,
+    "as_of": None,
+    "complete": True,
+    "given": 2,
+    "total": 2,
+}
+ANSWER = {
+    "type": "answer",
+    "statements": [{"text": "2 reviews are open.", "partial": False, "sources": [SOURCE]}],
+}
+LINK = {"read": "r1", "station": "station-a", "dataset": "table-a", "title": "Table A"}
 DONE = {"v": 1, "type": "done"}
 
 
@@ -75,19 +93,20 @@ async def test_nothing_after_the_answer_is_sent_and_the_answerer_is_closed() -> 
 
     async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
         try:
-            yield ANSWER
             yield STEP
+            yield ANSWER
+            yield {**STEP, "read": "r2"}
         finally:
             closed.append(True)
 
-    assert _events(await _collect(answerer)) == [{"v": 1, **ANSWER}, DONE]
+    assert _events(await _collect(answerer)) == [{"v": 1, **STEP}, {"v": 1, **ANSWER}, DONE]
     assert closed == [True]
 
 
 async def test_a_stream_stop_becomes_an_error_with_the_answered_reads() -> None:
     async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
         yield STEP
-        ctx.answered_reads.append({"read": "r1", "station": "s", "dataset": "d", "title": "T"})
+        ctx.answered_reads.append(dict(LINK))
         raise StreamStop("not_supported", "failed the check twice")
 
     assert _events(await _collect(answerer)) == [
@@ -97,7 +116,7 @@ async def test_a_stream_stop_becomes_an_error_with_the_answered_reads() -> None:
             "type": "error",
             "code": "not_supported",
             "retryable": False,
-            "read": [{"read": "r1", "station": "s", "dataset": "d", "title": "T"}],
+            "read": [LINK],
         },
         DONE,
     ]
@@ -160,6 +179,7 @@ async def test_an_error_event_from_the_answerer_is_not_passed_through() -> None:
 
 async def test_keep_alive_after_silence_then_the_answer() -> None:
     async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
         await asyncio.sleep(0.25)
         yield ANSWER
 
@@ -170,9 +190,9 @@ async def test_keep_alive_after_silence_then_the_answer() -> None:
 
 async def test_no_keep_alive_while_events_keep_coming() -> None:
     async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
-        for _ in range(4):
+        for n in range(1, 5):
             await asyncio.sleep(0.05)
-            yield STEP
+            yield {**STEP, "read": f"r{n}"}
         yield ANSWER
 
     events = _events(await _collect(answerer, keepalive=0.12, deadline=5.0))
@@ -312,3 +332,203 @@ async def test_a_cancellation_inside_the_answerer_is_unavailable_not_an_escape()
         {"v": 1, "type": "error", "code": "unavailable", "retryable": True, "read": []},
         DONE,
     ]
+
+
+# --- #662: the partner app's limits, enforced before anything is sent -----------------
+
+
+def _answerer_of(*events: Any) -> st.Answerer:
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[Any]:
+        for event in events:
+            yield event
+
+    return answerer
+
+
+async def _sent(*events: Any) -> list[dict[str, Any] | str]:
+    return _events(await _collect(_answerer_of(*events)))
+
+
+UNAVAILABLE = {"v": 1, "type": "error", "code": "unavailable", "retryable": True, "read": []}
+
+
+def _with_source(**over: Any) -> dict[str, Any]:
+    return {
+        "type": "answer",
+        "statements": [{"text": "t", "partial": False, "sources": [{**SOURCE, **over}]}],
+    }
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {**STEP, "read": "r2"},  # not introduced in order
+        {**STEP, "read": 1},
+        {**STEP, "tool": "table"},
+        {**STEP, "station": ""},
+        {**STEP, "station": "s" * 65},
+        {**STEP, "station": None},
+        {**STEP, "dataset": "d" * 65},
+        {**MAP_STEP, "station": "s" * 65},
+        {**MAP_STEP, "dataset": "table-a"},
+        {k: v for k, v in STEP.items() if k != "dataset"},
+        {k: v for k, v in MAP_STEP.items() if k != "station"},
+    ],
+)
+async def test_a_step_outside_the_limits_is_never_sent(step: dict[str, Any]) -> None:
+    assert await _sent(step) == [UNAVAILABLE, DONE]
+
+
+async def test_a_map_step_may_name_a_station_and_extra_fields_are_dropped() -> None:
+    events = await _sent({**MAP_STEP, "station": "s" * 64, "extra": "x"})
+    assert events[0] == {"v": 1, **MAP_STEP, "station": "s" * 64}
+
+
+async def test_a_read_id_is_never_reused() -> None:
+    assert await _sent(STEP, STEP) == [{"v": 1, **STEP}, UNAVAILABLE, DONE]
+
+
+async def test_at_most_forty_steps() -> None:
+    steps = [{**STEP, "read": f"r{n}"} for n in range(1, 42)]
+    events = await _sent(*steps)
+    assert len([e for e in events if isinstance(e, dict) and e["type"] == "step"]) == 40
+    assert events[-2:] == [UNAVAILABLE, DONE]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"type": "answer", "statements": []},
+        {"type": "answer", "statements": ANSWER["statements"] * 9},
+        {"type": "answer", "statements": "x"},
+        {
+            "type": "answer",
+            "statements": [{"text": "x" * 401, "partial": False, "sources": [SOURCE]}],
+        },
+        {"type": "answer", "statements": [{"text": "", "partial": False, "sources": [SOURCE]}]},
+        {"type": "answer", "statements": [{"text": "t", "partial": "no", "sources": [SOURCE]}]},
+        {"type": "answer", "statements": [{"text": "t", "partial": False, "sources": []}]},
+        {"type": "answer", "statements": ["t"]},
+        {"type": "answer", "statements": [{"text": "t", "partial": False, "sources": ["r1"]}]},
+        _with_source(read="r2"),
+        _with_source(read=["r1"]),
+        _with_source(tool="map"),
+        _with_source(station="station-b"),
+        _with_source(dataset="table-b"),
+        _with_source(title=None),
+        _with_source(updated_at=5),
+        _with_source(ref=7),
+        _with_source(as_of=False),
+        _with_source(complete=None),
+        _with_source(given=True),
+        _with_source(total=-1),
+        {
+            "type": "answer",
+            "statements": [
+                {
+                    "text": "t",
+                    "partial": False,
+                    "sources": [{k: v for k, v in SOURCE.items() if k != "as_of"}],
+                }
+            ],
+        },  # fmt: skip
+    ],
+)
+async def test_an_answer_outside_the_limits_is_never_sent(answer: dict[str, Any]) -> None:
+    assert await _sent(STEP, answer) == [{"v": 1, **STEP}, UNAVAILABLE, DONE]
+
+
+async def test_answer_titles_are_cut_to_200_and_duplicates_and_extras_dropped() -> None:
+    long_title = "T" * 250
+    source = {**SOURCE, "title": long_title, "extra": "x"}
+    answer = {
+        "type": "answer",
+        "statements": [{"text": "t", "partial": False, "sources": [source, source], "x": 1}],
+        "extra": 2,
+    }
+    (sent,) = [
+        e for e in await _sent(STEP, answer) if isinstance(e, dict) and e["type"] == "answer"
+    ]
+    assert sent == {
+        "v": 1,
+        "type": "answer",
+        "statements": [
+            {"text": "t", "partial": False, "sources": [{**SOURCE, "title": "T" * 200}]}
+        ],
+    }
+
+
+async def test_a_map_source_is_exactly_read_tool_and_now() -> None:
+    source = {"read": "r1", "tool": "map", "now": "2027-01-04T09:30:00-05:00", "title": "x"}
+    answer = {
+        "type": "answer",
+        "statements": [{"text": "t", "partial": False, "sources": [source]}],
+    }
+    events = await _sent(MAP_STEP, answer)
+    assert events[1]["statements"][0]["sources"] == [  # type: ignore[index]
+        {"read": "r1", "tool": "map", "now": "2027-01-04T09:30:00-05:00"}
+    ]
+    missing = {**answer, "statements": [{"text": "t", "partial": False, "sources": [{"read": "r1", "tool": "map"}]}]}  # fmt: skip
+    assert (await _sent(MAP_STEP, missing))[-2:] == [UNAVAILABLE, DONE]
+
+
+async def test_given_may_exceed_total_for_a_count_by_a_listed_column() -> None:
+    """§7's given is the sum of counts[].rows, which can pass total (#662 notes)."""
+    answer = _with_source(given=7, total=5)
+    events = await _sent(STEP, answer)
+    assert events[1] == {"v": 1, **answer}
+
+
+async def test_an_event_over_256_kb_is_never_sent() -> None:
+    answer = _with_source(ref="station-a/table-a/" + "9" * 256_000)
+    assert await _sent(STEP, answer) == [{"v": 1, **STEP}, UNAVAILABLE, DONE]
+
+
+async def test_the_whole_stream_stays_under_its_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(st, "MAX_STREAM_BYTES", st.CLOSING_RESERVE_BYTES + 200)
+    steps = [{**STEP, "read": f"r{n}"} for n in range(1, 4)]
+    events = await _sent(*steps, ANSWER)
+    assert events[-2:] == [UNAVAILABLE, DONE]
+    assert 1 <= len([e for e in events if isinstance(e, dict) and e["type"] == "step"]) < 3
+
+
+async def test_the_error_lists_only_well_formed_answered_rows_reads() -> None:
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield MAP_STEP
+        yield {**STEP, "read": "r2"}
+        yield {**STEP, "read": "r3"}
+        ctx.answered_reads.extend(
+            [
+                {**LINK, "read": "r1"},  # a map read
+                {**LINK, "read": "r2", "title": "T" * 250},
+                {**LINK, "read": "r2"},  # listed twice
+                {**LINK, "read": "r3", "station": "station-b"},  # not its step's
+                {**LINK, "read": "r3", "title": None},
+                {**LINK, "read": "r4"},  # never introduced
+                {**LINK, "read": ["r3"]},
+                "r3",
+            ]
+        )
+        raise StreamStop("not_supported", "made-up")
+
+    events = _events(await _collect(answerer))
+    assert events[-2]["read"] == [{**LINK, "read": "r2", "title": "T" * 200}]  # type: ignore[index]
+
+
+async def test_an_answerer_that_is_a_plain_iterator_without_aclose_still_ends_cleanly() -> None:
+    class Plain:
+        def __init__(self) -> None:
+            self.events = [STEP]
+
+        def __aiter__(self) -> Plain:
+            return self
+
+        async def __anext__(self) -> dict[str, Any]:
+            if not self.events:
+                raise StopAsyncIteration
+            return self.events.pop(0)
+
+    def answerer(ctx: st.AskContext) -> Plain:
+        return Plain()
+
+    assert _events(await _collect(answerer)) == [{"v": 1, **STEP}, UNAVAILABLE, DONE]  # type: ignore[arg-type]

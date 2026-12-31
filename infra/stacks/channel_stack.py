@@ -1338,9 +1338,10 @@ class ChannelStack(cdk.Stack):
         # ----------------------------------------------------------------
         # ``POST /api/ask`` runs in its own function, so a fault or a flood
         # on the partner's path can't reach Channel's data or starve its
-        # chats. Its role reads two SSM parameters and writes its own logs,
-        # and nothing else: no table, no JWT secret, no attachments bucket,
-        # no MCP-token key. Bedrock invoke arrives with the agent (#662).
+        # chats. Its role reads two SSM parameters, invokes the ask agent's
+        # three Bedrock models (#662) and writes its own logs, and nothing
+        # else: no table, no JWT secret, no attachments bucket, no MCP-token
+        # key.
         #
         # The partner's settings are ONE SecureString per environment.
         # CloudFormation cannot create a SecureString, so the stack only
@@ -1363,6 +1364,24 @@ class ChannelStack(cdk.Stack):
         )
         partner_ask_param.grant_read(ask_role)
         origin_verify_param.grant_read(ask_role)
+        # Bedrock for the ask agent (#662), on exactly the three models
+        # CHANNEL_ASK_MODEL may name. The ARN shapes mirror the API role's:
+        # each foundation model wildcarded across regions, because a ``us.*``
+        # inference profile may route to any member region and Bedrock
+        # checks both ARNs, plus the us inference profile itself.
+        ask_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                resources=[
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-4-6-v1",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-sonnet-4-6",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-opus-4-6-v1",
+                ],
+            )
+        )
 
         ask_fn = lambda_.Function(
             self,
@@ -1380,6 +1399,9 @@ class ChannelStack(cdk.Stack):
                 "CHANNEL_ASGI_APP": "channel.partner_ask.app:app",
                 "CHANNEL_PARTNER_ASK_PARAM": partner_ask_param.parameter_name,
                 "CHANNEL_ORIGIN_VERIFY_PARAM": origin_verify_param.parameter_name,
+                # The ask agent's model (#662): one of the three granted
+                # to its role above. CH-6 measures which to keep.
+                "CHANNEL_ASK_MODEL": "claude-sonnet-4-6",
                 "APP_VERSION": app_version,
                 "CHANNEL_ENV": env_name,
             },
