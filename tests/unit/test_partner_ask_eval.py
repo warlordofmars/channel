@@ -30,6 +30,7 @@ import httpx
 import pytest
 
 from channel.partner_ask import agent as agent_mod
+from channel.partner_ask import answer_check as ac
 from channel.partner_ask.answer_check import REASON_CODES
 from tests.partner_ask_fake import FakePartner
 from tests.partner_ask_fake.data import default_data
@@ -790,6 +791,22 @@ def _open_count_model(text: str = "6 items are open.") -> ScriptedModel:
     )
 
 
+def _refused_then_open_model() -> ScriptedModel:
+    """Says 7 where the read's total is 6, is refused, then says 6."""
+    wrong = {
+        "text": "7 items are open.",
+        "project": "project-a",
+        "facts": [{"read": "r2", "kind": "total", "value": 6}],
+    }
+    right = {**wrong, "text": "6 items are open."}
+    return ScriptedModel(
+        [call("map", station="station-a")],
+        [call("rows", **OPEN_ITEMS)],
+        [call("submit_answer", statements=[wrong])],
+        [call("submit_answer", statements=[right])],
+    )
+
+
 def _no_answer_model() -> ScriptedModel:
     return ScriptedModel([call("rows", **OPEN_ITEMS)], ["Nothing to submit."])
 
@@ -1314,6 +1331,82 @@ async def test_the_local_target_asks_channels_app_with_a_minted_pass(
     assert "6 items are open." not in printed.out
     assert "How many work items are open?" not in printed.out and "l1" not in printed.out
     assert "#1" in printed.out
+
+
+async def test_the_local_target_keeps_each_refused_answer_in_the_report_only(
+    tmp_path: Path,
+    local_path: Path,
+    models: list[ScriptedModel],
+    roots: tuple[Path, ...],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    start = LocalStart(8123)
+    start.write(local_path)
+    models.extend([_refused_then_open_model(), _no_answer_model()])
+    report = _local_report(tmp_path, local_path, roots, repeat=1)
+    reason = await ev.run_eval(
+        _local_target(Starts(start), roots), report, budget=ev.Budget(None), roots=roots
+    )
+    assert reason == "done"
+    answered, unanswered = report.runs
+    assert (answered.outcome, answered.grade, answered.tries) == ("answer", "right", 2)
+    (kept,) = answered.refused_answers
+    assert kept["check"] == 1
+    assert "+".join(kept["codes"]) == answered.refused
+    assert {"code": "count_noun", "statement": 1, "fact": 1} in kept["reasons"]
+    assert kept["statements"][0]["text"] == "7 items are open."
+    assert unanswered.refused_answers == []
+    saved = json.loads(report.path.read_text())
+    assert saved["runs"][0]["refused_answers"] == [kept]
+    sheet = report.sheet_path.read_text()
+    assert f"refused (check 1): {', '.join(kept['codes'])}" in sheet
+    assert "   1. 7 items are open." in sheet
+    # Like every local answer, it stays out of the terminal.
+    assert "7 items are open." not in capsys.readouterr().out
+
+
+async def test_the_stand_in_keeps_no_refused_answer(
+    tmp_path: Path, mini_path: Path, models: list[ScriptedModel], roots: tuple[Path, ...]
+) -> None:
+    models.extend([_refused_then_open_model(), _no_answer_model()])
+    _, report = await _stand_in_eval(tmp_path, mini_path, roots)
+    answered = report.runs[0]
+    assert answered.refused != "" and answered.refused_answers == []
+    assert "refused (check" not in report.sheet_path.read_text()
+
+
+def test_a_refused_answer_is_kept_whole_only_up_to_its_cap() -> None:
+    reasons = (ac.Reason("shape", 1, None),)
+    result = ac.CheckResult(False, reasons, ())
+    small = ev._refused_answer(1, {"statements": [{"text": "x"}]}, result)
+    assert small == {
+        "check": 1,
+        "codes": ["shape"],
+        "reasons": [{"code": "shape", "statement": 1, "fact": None}],
+        "statements": [{"text": "x"}],
+    }
+    big = ev._refused_answer(2, {"statements": ["y" * ev.MAX_REFUSED_BYTES]}, result)
+    assert big["statements"] == {"too_long_bytes": ev.MAX_REFUSED_BYTES + 4}
+    odd = ev._refused_answer(3, "not an object", result)
+    assert odd["statements"] is None
+    # A lone surrogate can't be written as UTF-8: the answer is kept as unreadable.
+    lone = ev._refused_answer(4, {"statements": [{"text": "\ud800"}]}, result)
+    assert lone["statements"] == {"unreadable": True}
+
+
+def test_the_sheet_shows_a_refused_answer_of_any_shape(tmp_path: Path, local_set: Any) -> None:
+    report = _report(tmp_path, local_set, target="local", repeat=1)
+    run = ev.Run(round=1, question_id="l1", outcome="not_supported", status=200)
+    run.refused_answers = [
+        {"check": 1, "codes": ["shape"], "statements": "odd"},
+        {"check": 2, "codes": [], "statements": [{"text": "z"}, 4]},
+        {"statements": [{"text": "hand-edited"}]},  # a report edited by hand
+    ]
+    report.add(run)
+    sheet = ev.render_sheet(report)
+    assert "refused (check 1): shape" in sheet and '   1. "odd"' in sheet
+    assert "refused (check 2): -" in sheet and "   1. z" in sheet and "   2. 4" in sheet
+    assert "refused (check ?): -" in sheet and "   1. hand-edited" in sheet
 
 
 async def test_the_local_file_and_its_questions_are_read_again_every_round(

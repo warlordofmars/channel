@@ -4287,3 +4287,21 @@ def test_live3_new_scans_stay_linear_on_pathological_input() -> None:
     wide = ac._paths([{f"k{n}": n} for n in range(30_000)])
     assert time.perf_counter() - start < 2.0
     assert "k29999" in wide and "k0" not in wide  # the walk stops at MAX_WALK_NODES
+
+
+# --- local rounds on c366442: an order word the answer doesn't need ---------------------
+
+# An order word still needs a sorted read, even over a read that gave its one
+# row: filtered to one room by name, "the warmest" would compare nothing. The
+# refusal says the word may simply be left out, which is what a right answer
+# to a question that asks for no order does.
+
+
+def test_local4_an_order_word_over_one_unsorted_row_is_refused_and_may_be_left_out() -> None:
+    by_name = _rows_args(where=[{"field": "room", "op": "=", "value": "Back room"}])
+    read = rows_read("r2", [row(1, room="Back room", reading=58.9)], row_is=ROOMS, args=by_name)
+    facts = (cell("r2", 1, "room", "Back room"), cell("r2", 1, "reading", 58.9))
+    result = check(stmt("The Back room has the highest reading, 58.9.", *facts), reads=[read])
+    assert_only(result, "superlative_unsupported")
+    assert result.reasons[0].message.endswith("If the answer needs no order, leave that word out.")
+    assert_ok(check(stmt("The Back room has a reading of 58.9.", *facts), reads=[read]))

@@ -77,6 +77,9 @@ the summary says so.
 
 **Output.** A JSON report and a Markdown sheet, written only outside the
 repository (default: the user cache folder), readable by their owner only.
+On the local target each run also keeps every answer the check refused,
+whole, with its reason codes (``refused_answers``), so a miss can be
+diagnosed from what the model actually said. The stand-in keeps none.
 A person may correct any run's ``grade`` or ``says_so`` in the JSON, then
 run ``--summarize REPORT`` for the summary and verdict.
 
@@ -441,6 +444,9 @@ class Run:
     # written before they were recorded.
     refused: str = ""
     stop: str = ""
+    # The local target only: each answer the check refused, whole (see
+    # _refused_answer). Never printed, and never kept for the stand-in.
+    refused_answers: list[dict[str, Any]] = field(default_factory=list)
     dropped: bool = False  # the stream ended without done
     grade: str | None = None
     says_so: bool | None = None
@@ -939,6 +945,19 @@ def _why(run: Run) -> list[str]:
     ]
 
 
+def _refused_texts(kept: Mapping[str, Any]) -> list[str]:
+    """A refused answer's statements as the sheet shows them: each one's text, or
+    its JSON when it has no text, whatever shape the model sent."""
+    statements = kept.get("statements")
+    items = statements if isinstance(statements, list) else [statements]
+    return [
+        str(item["text"])
+        if isinstance(item, dict) and "text" in item
+        else json.dumps(item, ensure_ascii=False)
+        for item in items
+    ]
+
+
 def render_sheet(report: Report) -> str:
     """The Markdown sheet: summary, verdict, then every run with its statements.
 
@@ -1001,6 +1020,10 @@ def render_sheet(report: Report) -> str:
                 lines.append(f"{n}. {statement.get('text')}{partial}")
                 for source in statement.get("sources") or ():
                     lines.append(f"   - {_source_text(source)}")
+            for kept in run.refused_answers:
+                codes = ", ".join(kept.get("codes") or ()) or "-"
+                lines += ["", f"refused (check {kept.get('check', '?')}): {codes}"]
+                lines += [f"   {n}. {text}" for n, text in enumerate(_refused_texts(kept), start=1)]
     return "\n".join(lines) + "\n"
 
 
@@ -1095,6 +1118,7 @@ class StreamReader:
             read_bytes=report.get("read_bytes"),  # type: ignore[arg-type]
             refused=str(report.get("refused", "")),
             stop=str(report.get("stop", "")),
+            refused_answers=list(capture.refused_answers) if capture is not None else [],
             dropped=status == 200 and not self.done,
         )
 
@@ -1169,15 +1193,51 @@ _ORIGIN_VERIFY_ENV = ("CHANNEL_ORIGIN_VERIFY_SECRET", "CHANNEL_ORIGIN_VERIFY_PAR
 
 class _Capture:
     """One question's measurements from inside the app: the stream's context (whose
-    ``report`` the stream's end line logs) and each read's size. Never a row."""
+    ``report`` the stream's end line logs) and each read's size. Never a row.
 
-    def __init__(self) -> None:
+    With ``keep_refused`` (the local target only), also each answer the check
+    refused, whole, for the report.
+    """
+
+    def __init__(self, *, keep_refused: bool = False) -> None:
+        self.keep_refused = keep_refused
         self.ctx: Any = None
         self.reads: list[dict[str, Any]] = []
+        self.checks = 0
+        self.refused_answers: list[dict[str, Any]] = []
 
     def reset(self) -> None:
         self.ctx = None
         self.reads = []
+        self.checks = 0
+        self.refused_answers = []
+
+
+# A refused answer bigger than this is kept as its size alone.
+MAX_REFUSED_BYTES = 32_768
+
+
+def _refused_answer(check: int, submission: Any, result: Any) -> dict[str, Any]:
+    """One refused answer for the report: which time the check ran, its codes
+    as the stream's end line gives them, its reasons, and the statements as
+    the model sent them (or their size, past :data:`MAX_REFUSED_BYTES`, or
+    ``unreadable`` when UTF-8 can't hold them). Never raises for odd text,
+    so keeping an answer can't change what the check returns."""
+    from channel.partner_ask.tools import try_codes
+
+    statements = submission.get("statements") if isinstance(submission, dict) else None
+    try:
+        size = _compact_size(statements)
+    except UnicodeEncodeError:  # a lone surrogate: no UTF-8 report could hold it
+        statements, size = {"unreadable": True}, 0
+    return {
+        "check": check,
+        "codes": list(try_codes(reason.code for reason in result.reasons)),
+        "reasons": [
+            {"code": r.code, "statement": r.statement, "fact": r.fact} for r in result.reasons
+        ],
+        "statements": statements if size <= MAX_REFUSED_BYTES else {"too_long_bytes": size},
+    }
 
 
 def _compact_size(value: Any) -> int:
@@ -1249,16 +1309,27 @@ def _app_hooks(app_mod: Any, capture: _Capture, model: str | None) -> Iterator[N
     """Hook the in-process ask app for measuring, and restore it after.
 
     - its answerer is the real one, with the question's context kept for ``report``
+    - its check is the real one, with each refused answer kept when ``capture`` asks
     - its read client is the real one (or the stand-in's), measured
     - no origin-secret check (there is no CloudFront in-process), no metric
     - ``CHANNEL_ASK_MODEL`` from ``--model`` when given
     """
     from channel.partner_ask import agent as agent_mod
     from channel.partner_ask import swap as swap_mod
+    from channel.partner_ask import tools as tools_mod
 
     def answerer(ctx: Any) -> Any:
         capture.ctx = ctx
         return agent_mod.ask_answerer(ctx)
+
+    real_check = tools_mod.check_answer
+
+    def check_answer(submission: Any, *args: Any, **kwargs: Any) -> Any:
+        result = real_check(submission, *args, **kwargs)
+        capture.checks += 1
+        if capture.keep_refused and not result.ok:
+            capture.refused_answers.append(_refused_answer(capture.checks, submission, result))
+        return result
 
     inner = app_mod.ReadClient
     with contextlib.ExitStack() as stack:
@@ -1268,6 +1339,7 @@ def _app_hooks(app_mod: Any, capture: _Capture, model: str | None) -> Iterator[N
         if model:
             os.environ[MODEL_ENV] = model
         stack.enter_context(mock.patch.object(app_mod, "_answerer", answerer))
+        stack.enter_context(mock.patch.object(tools_mod, "check_answer", check_answer))
         stack.enter_context(
             mock.patch.object(
                 app_mod,
@@ -1670,7 +1742,7 @@ class LocalTarget:
         local = self.read_file()  # afresh, every round
         _check_ids(local.questions, report)
         report.data["starts"].append({"round": round_no, "issuer": local.issuer})
-        capture = _Capture()
+        capture = _Capture(keep_refused=True)
         mint_transport = self._mint_transport(local) if self._mint_transport else None
         with contextlib.ExitStack() as stack:
             settings_env = {partner_settings.SETTINGS_ENV: local.settings_json()}
