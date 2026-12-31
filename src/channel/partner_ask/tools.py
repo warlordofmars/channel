@@ -15,10 +15,16 @@
   never the partner's ``message`` or ``fix``.
 - **``submit_answer`` is the only way to answer** (Decision 3). It runs
   #656's check. A first refusal hands the reasons back for one more try.
+  Each refused try keeps its codes (:func:`try_codes`) for the question's
+  log line; a reply cut off at the model's output cap is a refused try too
+  (:meth:`AskSession.cut_off`, code ``answer_too_long``).
   A pass, or a second refusal, ends the turn at once: the session is
   marked finished, the recorder closed, ``request_state["stop_event_loop"]``
   set, and the agent cancelled, so Strands runs no other tool call, even
   one the model queued in the same message.
+- **A ``rows`` read asks for at least 25 rows** unless it counts
+  (:func:`_floored`), so a small table reads complete and a whole answer
+  is never flagged partial for a limit the model set too low.
 - **A read that ends the question** (a ``StreamStop`` from the read client,
   or any other failure) is kept on the session and ends the turn the same
   way. No exception leaves a tool: Strands would hand its text to the
@@ -28,13 +34,14 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any
 
 from strands import tool
 from strands.types.tools import AgentTool, ToolContext, ToolResult
 
-from channel.partner_ask.answer_check import CheckResult, check_answer
+from channel.partner_ask.answer_check import REASON_CODES, CheckResult, check_answer
 from channel.partner_ask.errors import StreamStop
 from channel.partner_ask.read_client import MAX_READS
 from channel.partner_ask.recorder import (
@@ -46,6 +53,11 @@ from channel.partner_ask.recorder import (
 from channel.partner_ask.swap import Project
 
 MAX_TRIES = 2
+# The fewest rows a ``rows`` read asks for (#679). A small table read
+# with ``limit`` 1 comes back incomplete (1 of 2), and the partner app then
+# flags a whole answer "may not be everything". 25 is what the partner gives
+# when ``limit`` is left out, so the floor costs no more than that.
+MIN_ROWS_LIMIT = 25
 
 # --- Channel's wording -----------------------------------------------------------------
 
@@ -134,7 +146,7 @@ ROWS_SCHEMA: dict[str, Any] = {
         },
         "limit": {
             "type": "integer",
-            "description": "Rows to give: 1 to 200; 25 when left out.",
+            "description": f"Rows to give: {MIN_ROWS_LIMIT} to 200; 25 when left out.",
         },
         "count_by": {
             "type": "string",
@@ -249,6 +261,35 @@ TRY_AGAIN = (
     "the reads can't support an answer, stop instead."
 )
 REFUSED_TWICE = "The answer was refused again. The question ends without an answer."
+# Sent as the next message when the model's reply was cut off at its output cap.
+CUT_OFF = (
+    "Your last reply was cut off: it was longer than you may write at once, so nothing "
+    "was checked or shown, and it counts as a refused answer. Call submit_answer once "
+    "more with at most 8 short statements. For a long list, give the count and the few "
+    "rows that matter, and let the answer be partial. That is your last try."
+)
+
+
+# --- refused tries, as codes ------------------------------------------------------------
+
+# A refused try's code when the model's reply was cut off at its output cap
+# before an answer was checked. Not one of the check's REASON_CODES: the check
+# judges a submission, and here there is none to judge (see :meth:`AskSession.cut_off`).
+ANSWER_TOO_LONG = "answer_too_long"
+# Every code a refused try can carry, in the order a report lists them.
+TRY_CODES = (*REASON_CODES, ANSWER_TOO_LONG)
+_OTHER = "other"
+
+
+def _code_order(code: str) -> int:
+    return TRY_CODES.index(code) if code in TRY_CODES else len(TRY_CODES)
+
+
+def try_codes(codes: Iterable[str]) -> tuple[str, ...]:
+    """One try's codes for the log: Channel's own only, once each, in
+    :data:`TRY_CODES` order. Anything else is ``other``, last, never its text."""
+    kept = {code if code in TRY_CODES else _OTHER for code in codes}
+    return tuple(sorted(kept, key=_code_order))
 
 
 # --- the session ----------------------------------------------------------------------
@@ -265,6 +306,33 @@ class AskSession:
     passed: CheckResult | None = None
     stop: StreamStop | None = None
     finished: bool = False
+    # Each refused try's codes, in order (see :func:`try_codes`).
+    refusals: list[tuple[str, ...]] = field(default_factory=list)
+
+    def cut_off(self, can_go_on: bool) -> bool:
+        """Count a reply cut off at the model's output cap as a refused try.
+
+        Returns whether the question goes on: a try remains and
+        ``can_go_on`` (the agent has a turn left). Otherwise the question
+        ends ``not_supported``: no answer passed, which is what happened,
+        and not ``unavailable``, which would say something broke.
+        """
+        if self.finished:
+            return False
+        self.tries += 1
+        self.refusals.append((ANSWER_TOO_LONG,))
+        if can_go_on and self.tries < MAX_TRIES:
+            return True
+        self.finished = True
+        self.recorder.close()
+        why = "on the last try" if self.tries >= MAX_TRIES else "with no turn left"
+        self.stop = StreamStop("not_supported", f"answer too long {why}")
+        return False
+
+    def refused_report(self) -> str:
+        """The refused tries for the question's log line: codes joined by ``+``
+        within a try and ``/`` between tries, or ``""`` when none was refused."""
+        return "/".join("+".join(codes) for codes in self.refusals)
 
     def finish(self, tool_context: ToolContext) -> None:
         """End the turn now: no further read, try or tool call runs."""
@@ -332,11 +400,31 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.passed = result
         session.finish(tool_context)
         return _result(PASSED, ok=True)
+    session.refusals.append(try_codes(reason.code for reason in result.reasons))
     if session.tries >= MAX_TRIES:
         session.finish(tool_context)
         return _result(REFUSED_TWICE, ok=False)
     reasons = "\n".join(f"- {reason.message}" for reason in result.reasons)
     return _result(f"{REFUSED_ONCE}\n{reasons}\n{TRY_AGAIN}", ok=False)
+
+
+def _floored(args: dict[str, Any]) -> dict[str, Any]:
+    """``rows`` arguments with a ``limit`` under :data:`MIN_ROWS_LIMIT` raised to it.
+
+    Only when rows are given: ``count_by`` gives counts, and its limit is
+    left alone. A limit that is not a number is sent as given, for the
+    partner to refuse. The recorder keeps these arguments, so the check
+    sees the read as it was sent.
+    """
+    limit = args.get("limit")
+    if (
+        "count_by" not in args
+        and isinstance(limit, (int, float))
+        and not isinstance(limit, bool)
+        and limit < MIN_ROWS_LIMIT
+    ):
+        return {**args, "limit": MIN_ROWS_LIMIT}
+    return args
 
 
 def build_ask_tools(session: AskSession) -> list[AgentTool]:
@@ -380,7 +468,7 @@ def build_ask_tools(session: AskSession) -> list[AgentTool]:
             "count_by": count_by,
         }
         args = {name: value for name, value in given.items() if value is not None}
-        return await _read(session, "rows", args, tool_context)
+        return await _read(session, "rows", _floored(args), tool_context)
 
     @tool(
         name="submit_answer",

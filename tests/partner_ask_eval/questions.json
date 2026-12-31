@@ -48,7 +48,7 @@
         "must_not": ["Tuesday"],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["superlative_unsupported", "fact_mismatch"]
+      "stresses": ["superlative_unsupported", "fact_mismatch", "weekday_mismatch"]
     },
     {
       "id": "latest-release",

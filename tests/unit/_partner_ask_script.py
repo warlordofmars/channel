@@ -218,6 +218,17 @@ def call(name: str, **tool_input: Any) -> Call:
 
 
 @dataclass(frozen=True)
+class Stop:
+    """Ends a scripted turn with this stop reason instead of the usual one."""
+
+    reason: str
+
+
+# The model hit its output cap: Strands raises MaxTokensReachedException.
+MAX_TOKENS = Stop("max_tokens")
+
+
+@dataclass(frozen=True)
 class Seen:
     """What the model was shown on one call."""
 
@@ -238,8 +249,8 @@ class Seen:
         return out
 
 
-# A turn: a list of text strings, Calls, exceptions to raise, and events to
-# wait on; or a function of the model that returns such a list.
+# A turn: a list of text strings, Calls, exceptions to raise, events to wait
+# on and a Stop; or a function of the model that returns such a list.
 Turn = list[Any] | Callable[["ScriptedModel"], list[Any]]
 
 
@@ -301,7 +312,8 @@ class ScriptedModel(Model):
                 delta = {"toolUse": {"input": json.dumps(item.input)}}
                 yield {"contentBlockDelta": {"delta": delta}}
                 yield {"contentBlockStop": {}}
-        yield {"messageStop": {"stopReason": "tool_use" if used_tool else "end_turn"}}
+        stop = next((item.reason for item in items if isinstance(item, Stop)), None)
+        yield {"messageStop": {"stopReason": stop or ("tool_use" if used_tool else "end_turn")}}
         usage = {
             "inputTokens": self.tokens_in,
             "outputTokens": self.tokens_out,

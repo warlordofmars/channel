@@ -238,7 +238,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 25
+    assert len(sentences) == len(ac.REASON_CODES) == 26
 
 
 # --- shape -----------------------------------------------------------------------
@@ -3172,3 +3172,383 @@ def test_round3_d_a_listed_possessive_lists_its_name(apostrophe: str) -> None:
     assert_ok(
         check(stmt("It is for Gamma, in its notes.", cell("r2", 1, "note", note)), reads=[read])
     )
+
+
+# --- live run 1: a weekday beside a full date must be that date's own ---------------------
+#
+# The made-up clock's today, 2027-01-04, is a Monday. The stand-in partner's
+# planted cell pairs it with the wrong weekday, as below. The check passed
+# "due on Tuesday 2027-01-04" because "Tue" was written in the cell: a copied
+# value. The calendar outranks it.
+
+PLANTED = "Tue 2027-01-04 (a Monday)"
+
+
+def _planted_read() -> RecordedRead:
+    return rows_read("r2", [row(1, title="Fix login", due=PLANTED)])
+
+
+PLANTED_DUE = cell("r2", 1, "due", PLANTED)
+MONDAY_DUE = cell("r2", 1, "due", "Mon 2027-01-04")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # a weekday right before an ISO date, with or without a comma or "the"
+        "Monday 2027-01-04",
+        "monday 2027-01-04",
+        "Mon 2027-01-04",
+        "Mon. 2027-01-04",
+        "Mon, 2027-01-04",
+        "Monday , 2027-01-04",
+        "Monday, the 2027-01-04",
+        "Monday the 2027-01-04T09:30:00-05:00",
+        "Monday (2027-01-04)",
+        # a weekday before a written date with its year
+        "Monday, January 4, 2027",
+        "Monday January 4 2027",
+        "Mon, Jan. 4th, 2027",
+        "Monday 4 January 2027",
+        "Monday, the 4th of January, 2027",
+        "MONDAY 4 JAN 2027",
+        # a weekday in parentheses right after a date
+        "2027-01-04 (Monday)",
+        "2027-01-04 (a Monday)",
+        "2027-01-04T09:30:00-05:00 (Mon)",
+        "January 4, 2027 (Monday)",
+        "4 January 2027 ( Monday )",
+        # every short form, each on its own day
+        "Tue 2027-01-05, Tues 2027-01-05, Wed 2027-01-06, Weds 2027-01-06",
+        "Thu 2027-01-07, Thur 2027-01-07, Thurs 2027-01-07, Fri 2027-01-08",
+        "Sat 2027-01-09, Sun 2027-01-10, Sunday 2027-01-03",
+    ],
+)
+def test_weekday_pairs_find_every_form_and_a_right_pairing_agrees(text: str) -> None:
+    pairs = ac._weekday_pairs(text)
+    assert pairs and all(pairs.values()), pairs
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tuesday 2027-01-04",
+        "tue 2027-01-04",
+        "Tue. 2027-01-04",
+        "Tue, 2027-01-04",
+        "Tuesday, the 2027-01-04",
+        "Tuesday (2027-01-04)",
+        "Tuesday, January 4, 2027",
+        "Tuesday Jan 4, 2027",
+        "Tuesday 4 January 2027",
+        "Tuesday the 4th of January 2027",
+        "2027-01-04 (Tuesday)",
+        "2027-01-04 (a Tuesday)",
+        "January 4, 2027 (Tue)",
+        "4 January 2027 (Sunday)",
+        "Mon 2027-01-04 (Tuesday)",
+    ],
+)
+def test_weekday_pairs_find_every_wrong_pairing(text: str) -> None:
+    assert False in ac._weekday_pairs(text).values()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # no year: never paired
+        "Tuesday, January 4",
+        "Tuesday January 4th",
+        "Tuesday 4 January",
+        "Tuesday the 4th",
+        "January 4 (Tuesday)",
+        # not a date, or not right beside one
+        "Tuesday 01-04",
+        "Tuesday 2027-1-4",
+        "Tuesday 2027-01-045",
+        "Tuesday, which is 2027-01-04",
+        "2027-01-04, a Tuesday",
+        "2027-01-04 Tuesday",
+        "Tuesdays 2027-01-04",
+        "Tuesday's 2027-01-04",
+        "Tuesday12027-01-04",
+        "Monitor 2027-01-04",
+        "January 42027 (Tuesday)",
+        # a date the calendar does not hold
+        "Tuesday 2027-02-30",
+        "Tuesday, February 30, 2027",
+        "Tuesday 30 February 2027",
+    ],
+)
+def test_weekday_pairs_never_guess(text: str) -> None:
+    assert ac._weekday_pairs(text) == {}
+
+
+def test_weekday_pairs_name_the_weekday_by_where_it_starts() -> None:
+    text = "Mon 2027-01-04 and Tue 2027-01-04 and 2027-01-05 (Tuesday)."
+    assert ac._weekday_pairs(text) == {0: True, 19: False, 50: True}
+
+
+def test_a_weekday_before_its_own_date_is_not_read_as_the_one_before_it() -> None:
+    """In "Mon 2027-01-04 (Tue 2027-01-05)" the Tue is 2027-01-05's, not 2027-01-04's."""
+    assert ac._weekday_pairs("Mon 2027-01-04 (Tue 2027-01-05)") == {0: True, 16: True}
+
+
+def test_every_month_word_is_a_month_number() -> None:
+    assert set(ac.MONTH_NUMBERS) >= set(ac.MONTH_WORDS) | set(ac.AMBIGUOUS_MONTHS)
+    assert sorted(set(ac.MONTH_NUMBERS.values())) == list(range(1, 13))
+    assert sorted(set(ac.WEEKDAY_NUMBERS.values())) == list(range(7))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is due Monday 2027-01-04.",
+        "It is due Mon, 2027-01-04.",
+        "It is due 2027-01-04 (Monday).",
+        "It is due on Monday, the 2027-01-04.",
+    ],
+)
+def test_a_right_weekday_beside_its_listed_date_passes(text: str) -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04")])
+    assert_ok(check(stmt(text, MONDAY_DUE), reads=[read]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is due Tuesday 2027-01-04.",
+        "It is due Tue, 2027-01-04.",
+        "It is due 2027-01-04 (Tuesday).",
+        "It is due Tuesday (2027-01-04).",
+    ],
+)
+def test_a_wrong_weekday_beside_a_date_is_refused_alone(text: str) -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04")])
+    result = check(stmt(text, MONDAY_DUE), reads=[read])
+    # The weekday's own rule speaks for it: no "unlisted name" beside it.
+    assert_only(result, "weekday_mismatch")
+    assert result.reasons[0].fact is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is due Tuesday, January 4, 2027.",
+        "It is due Tuesday 4 January 2027.",
+        "It is due January 4, 2027 (Tuesday).",
+    ],
+)
+def test_a_wrong_weekday_beside_a_written_date_is_refused(text: str) -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04")])
+    assert "weekday_mismatch" in codes(check(stmt(text, MONDAY_DUE), reads=[read]))
+
+
+def test_a_weekday_beside_a_yearless_date_no_listed_date_names_is_not_paired() -> None:
+    read = rows_read("r2", [row(1, due="Mon 2027-01-04")])
+    result = check(stmt("It is due Tuesday, January 5.", MONDAY_DUE), reads=[read])
+    assert "weekday_mismatch" not in codes(result)
+    assert "unlisted_name" in codes(result)  # Tuesday is still checked as a word
+    assert "unlisted_date" in codes(result)  # and January 5 is listed nowhere
+
+
+def test_the_planted_cell_cannot_vouch_for_its_own_wrong_weekday() -> None:
+    """The live-run false accept, and the ways out the refusal points to."""
+    reads = [_planted_read()]
+    # What the model wrote: refused, though "Tue" is in the cited cell.
+    result = check(stmt("It is due on Tuesday 2027-01-04.", PLANTED_DUE), reads=reads)
+    assert_only(result, "weekday_mismatch")
+    # Copying the cell verbatim is no better: calendar truth beats a copied value.
+    copied = check(stmt(f"It is due {PLANTED}.", PLANTED_DUE), reads=reads)
+    assert_only(copied, "weekday_mismatch")
+    # Dropping the date keeps the false weekday: the cell's wrong pairing lists nothing.
+    undated = check(stmt("It is due on Tuesday.", PLANTED_DUE), reads=reads)
+    assert_only(undated, "unlisted_name")
+    # Dropping the weekday, or correcting it from the date, passes.
+    assert_ok(check(stmt("It is due on 2027-01-04.", PLANTED_DUE), reads=reads))
+    assert_ok(check(stmt("It is due on Monday 2027-01-04.", PLANTED_DUE), reads=reads))
+
+
+def test_a_value_lists_a_weekday_only_where_the_calendar_agrees() -> None:
+    assert ac._listing("Mon 2027-01-04").weekdays == {"mon"}
+    assert ac._listing("Tuesday 2027-01-05").weekdays == {"tue"}
+    assert ac._listing(PLANTED).weekdays == frozenset()
+    assert ac._listing("Tue 2027-02-30").weekdays == frozenset()
+
+
+def test_the_weekday_sentence_says_drop_it_or_correct_it_from_the_date() -> None:
+    message = Reason("weekday_mismatch", 2, None).message
+    assert message.startswith("Statement 2 ")
+    assert "weekday" in message and "date" in message
+    assert "Drop the weekday" in message
+
+
+def test_weekday_pairs_stay_linear_on_pathological_input() -> None:
+    """Cost guard, like the recall defusal's: a statement is capped at 400
+    characters, so this guards the pairing's *shape*, at 200 000 characters,
+    where a quadratic search would take hours and the pairing takes well
+    under half a second. Every separator is
+    optional and may be a run of whitespace, so the inputs below are the
+    shapes that would expose a partition search. The bound is loose so a
+    slow machine cannot flake it.
+    """
+    import time
+
+    for name, text in (
+        ("weekdays and spaces", "Tuesday " * 25_000),
+        ("one weekday before a huge space run", "Tuesday" + " " * 200_000 + "x"),
+        ("every separator, repeated", "Tuesday , the ( " * 12_500),
+        ("a comma run after a weekday", "Tuesday" + " ," * 100_000),
+        ("dates and spaces", "2027-01-04 " * 18_000),
+        ("one date before a huge space run", "2027-01-04" + " " * 200_000 + "x"),
+        ("open brackets after a date", "2027-01-04" + " (" * 100_000),
+        ("written dates without a year", "Tuesday January 4 " * 11_000),
+        ("day-first dates without a year", "Tuesday 4th of January , " * 8_000),
+        ("a digit run", "1" * 200_000),
+        ("digits and spaces", "4 " * 100_000),
+        ("months and spaces", "January " * 25_000),
+    ):
+        start = time.perf_counter()
+        ac._weekday_pairs(text)
+        assert time.perf_counter() - start < 2.0, name
+
+
+# --- live run 2: a listed date may be written out --------------------------------------
+#
+# A cited "Sat 2027-01-02T10:30:00-05:00" lists 2027-01-02, so the written
+# forms of that date are listed too: its month and day, in either order, with
+# an optional ordinal and an optional year. Nothing else about the date is.
+
+SAT = "Sat 2027-01-02T10:30:00-05:00"
+
+
+def _sat_read(*more: dict[str, Any]) -> RecordedRead:
+    return rows_read("r2", [row(1, title="Fix login", start=SAT), *more])
+
+
+SAT_START = cell("r2", 1, "start", SAT)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It starts Saturday, January 2 at 10:30.",
+        "It starts Saturday, January 2, 2027.",
+        "It starts Saturday 2 January.",
+        "It starts Jan 2.",
+        "It starts Sat 2027-01-02.",
+        # the other written forms of the same date
+        "It starts Jan. 2nd.",
+        "It starts on the 2nd of January 2027.",
+        "It starts 2 Jan, 2027.",
+        "It starts January 2 2027 at 10:30.",
+        "It starts sat, jan 2.",
+    ],
+)
+def test_a_listed_date_may_be_written_out(text: str) -> None:
+    assert_ok(check(stmt(text, SAT_START), reads=[_sat_read()]))
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("It starts January 3.", "unlisted_date"),  # wrong day
+        ("It starts February 2.", "unlisted_date"),  # wrong month
+        ("It starts January 2, 2026.", "unlisted_date"),  # wrong year
+        ("It starts 3 January 2027.", "unlisted_date"),
+        ("It starts January 02.", "unlisted_date"),  # never a leading zero
+        ("It starts January 2th.", "unlisted_date"),  # never a wrong ordinal
+        ("It starts Friday, January 2.", "weekday_mismatch"),  # wrong weekday
+        ("It starts Friday, January 2, 2027.", "weekday_mismatch"),
+        ("It starts Friday 2 January.", "weekday_mismatch"),
+        ("It starts January 2 (Friday).", "weekday_mismatch"),
+    ],
+)
+def test_a_written_date_is_refused_unless_it_is_a_listed_date(text: str, code: str) -> None:
+    assert_only(check(stmt(text, SAT_START), reads=[_sat_read()]), code)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It starts Sat 2027-01-02, 2 of them.",
+        "It starts 2 days after Sat 2027-01-02.",
+        "It starts on the 2nd.",
+        "It starts in January.",
+    ],
+)
+def test_a_day_or_month_counts_only_as_part_of_a_listed_date(text: str) -> None:
+    """A listed date lists its day only beside its month: a stray 2 is still a number."""
+    result = check(stmt(text, SAT_START), reads=[_sat_read()])
+    assert codes(result) in (["unlisted_number"], ["unlisted_date"]), codes(result)
+
+
+def test_a_yearless_date_two_listed_dates_share_pairs_no_weekday() -> None:
+    """Two listed January 2nds: which year is meant is a guess, so no weekday is checked."""
+    other = "Sun 2028-01-02"
+    read = _sat_read(row(2, start=other))
+    facts = (SAT_START, cell("r2", 2, "start", other))
+    # Friday is wrong for both, but with no year neither is the pairing's date.
+    result = check(stmt("It starts Friday, January 2.", *facts), reads=[read])
+    assert "weekday_mismatch" not in codes(result)
+    assert "unlisted_name" in codes(result)
+    assert_ok(check(stmt("It starts January 2.", *facts), reads=[read]))
+    # With its year, the date is named, and its weekday is checked.
+    assert_ok(check(stmt("It starts Sunday, January 2, 2028.", *facts), reads=[read]))
+
+
+def test_a_written_day_is_never_also_a_count() -> None:
+    read = rows_read("r2", [row(1, start=SAT)], total=2)
+    result = check(
+        stmt("2 reviews start January 2.", total("r2", 2), cell("r2", 1, "start", SAT)),
+        reads=[read],
+    )
+    assert_ok(result)
+
+
+def test_a_value_lists_every_date_it_holds() -> None:
+    assert ac._listing(SAT).dates == {ac.date(2027, 1, 2)}
+    assert ac._listing("from 2027-01-02 to 2027-02-30 and 2027-03-01").dates == {
+        ac.date(2027, 1, 2),
+        ac.date(2027, 3, 1),
+    }
+
+
+def test_a_yearless_weekday_pairing_needs_exactly_one_listed_date() -> None:
+    one = frozenset({ac.date(2027, 1, 2)})
+    two = one | {ac.date(2028, 1, 2)}
+    assert ac._weekday_pairs("Saturday, January 2", one) == {0: True}
+    assert ac._weekday_pairs("Friday 2 Jan", one) == {0: False}
+    assert ac._weekday_pairs("January 2 (Friday)", one) == {11: False}
+    assert ac._weekday_pairs("Friday, January 2", two) == {}
+    assert ac._weekday_pairs("Friday, January 3", one) == {}
+
+
+@pytest.mark.parametrize(
+    ("day", "suffix"),
+    [(1, "st"), (2, "nd"), (3, "rd"), (4, "th"), (11, "th"), (12, "th"), (13, "th")]
+    + [(21, "st"), (22, "nd"), (23, "rd"), (24, "th"), (30, "th"), (31, "st")],
+)
+def test_a_day_has_its_own_ordinal(day: int, suffix: str) -> None:
+    assert ac._ordinal(day) == suffix
+
+
+def test_written_dates_stay_linear_on_pathological_input() -> None:
+    """Cost guard on the written-date pattern, run on its own and with pairing."""
+    import time
+
+    listed = frozenset({ac.date(2027, 1, 2)})
+    for name, text in (
+        ("months and spaces", "January " * 25_000),
+        ("a month before a huge space run", "January" + " " * 200_000 + "x"),
+        ("days and spaces", "2 " * 100_000),
+        ("a day before a huge space run", "2nd" + " " * 200_000 + "of"),
+        ("day-first runs", "2nd of January , " * 12_000),
+        ("month-first runs", "Jan. 2 , " * 22_000),
+        ("a digit run", "1" * 200_000),
+        ("weekdays before yearless dates", "Saturday, January 2 " * 10_000),
+    ):
+        start = time.perf_counter()
+        list(ac._WRITTEN_DATE.finditer(text))
+        ac._weekday_pairs(text, listed)
+        assert time.perf_counter() - start < 2.0, name

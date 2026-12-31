@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Any
+from unittest import mock
 
 import httpx
 import pytest
@@ -665,6 +666,8 @@ def test_a_report_inside_the_repo_or_of_another_kind_is_refused(
         {"says_so": 1},
         {"round": "1"},
         {"question_id": "not-in-the-set"},
+        {"refused": ["shape"]},
+        {"stop": 3},
     ],
 )
 def test_a_hand_edited_report_is_checked_on_load(
@@ -880,6 +883,9 @@ async def test_the_stand_in_runs_the_real_app_and_measures_what_the_partner_sees
     assert answered.reads[1]["total"] == 6 and answered.reads[1]["complete"] is True
     assert (refused.outcome, refused.grade) == ("not_supported", "right")
     assert refused.first_step_ms is not None and refused.statements == []
+    # Why each ended, from the stream's own end line: codes only.
+    assert (answered.refused, answered.stop) == ("", "")
+    assert (refused.refused, refused.stop) == ("", "no_answer_was_submitted")
     saved = json.loads(report.path.read_text())
     assert [r["question_id"] for r in saved["runs"]] == ["open-count", "no-answer"]
     assert saved["tokens"] == {"in": 500, "out": 100}
@@ -1584,3 +1590,76 @@ def test_an_interrupt_keeps_what_finished(
     data = json.loads(report.read_text())
     assert data["stopped"] == {"reason": "interrupted"}
     assert [r["question_id"] for r in data["runs"]] == ["open-count"]
+
+
+# --- live run 1: why each run ended --------------------------------------------------------
+
+
+def _refused_twice_model() -> ScriptedModel:
+    unsupported = {
+        "text": "99 items are open.",
+        "project": "project-a",
+        "facts": [{"read": "r1", "kind": "total", "value": 6}],
+    }
+    return ScriptedModel(
+        [call("rows", **OPEN_ITEMS)],
+        [call("submit_answer", statements=[unsupported])],
+        [call("submit_answer", statements="not a list")],
+    )
+
+
+async def test_refused_codes_and_the_stop_reach_the_report_the_sheet_and_the_console(
+    tmp_path: Path, mini_path: Path, models: list[ScriptedModel], roots: tuple[Path, ...]
+) -> None:
+    models.extend([_refused_twice_model(), _no_answer_model()])
+    lines: list[str] = []
+    _, report = await _stand_in_eval(tmp_path, mini_path, roots, out=lines.append)
+    twice, none = report.runs
+    assert twice.outcome == "not_supported"
+    assert twice.refused == "unlisted_number+count_noun/shape"
+    assert twice.stop == "no_answer_passed_the_check"
+    saved = json.loads(report.path.read_text())["runs"]
+    assert (saved[0]["refused"], saved[0]["stop"]) == (twice.refused, twice.stop)
+    sheet = report.sheet_path.read_text()
+    assert "refused unlisted_number+count_noun/shape" in sheet
+    assert "stop no_answer_passed_the_check" in sheet
+    assert "stop no_answer_was_submitted" in sheet
+    (line,) = [line for line in lines if "open-count" in line]
+    assert line.endswith(
+        "refused unlisted_number+count_noun/shape  stop no_answer_passed_the_check"
+    )
+    (other,) = [line for line in lines if "no-answer" in line]
+    assert "refused" not in other and other.endswith("stop no_answer_was_submitted")
+
+
+def test_the_stream_reader_takes_refused_and_stop_from_the_context() -> None:
+    capture = ev._Capture()
+    capture.ctx = mock.MagicMock(report={"tries": 2, "refused": "shape/shape", "stop": "x:y"})
+    reader = ev.StreamReader(FakeClock())
+    reader.feed(_frame({"type": "error", "code": "not_supported", "retryable": False, "read": []}))
+    run = reader.run(round_no=1, question_id="q", status=200, body=b"", capture=capture)
+    assert (run.refused, run.stop, run.tries) == ("shape/shape", "x:y", 2)
+    bare = ev.StreamReader(FakeClock()).run(
+        round_no=1, question_id="q", status=200, body=b"", capture=None
+    )
+    assert (bare.refused, bare.stop) == ("", "")
+
+
+def test_a_report_from_before_refused_and_stop_still_loads(
+    tmp_path: Path, made_up: Any, roots: tuple[Path, ...]
+) -> None:
+    report = ev.Report.new(tmp_path / "out", made_up, target="stand-in", repeat=1, model="m")
+    report.add(_answer_run(made_up.ids[0]))
+    report.save(roots)
+    data = json.loads(report.path.read_text())
+    for run in data["runs"]:
+        del run["refused"], run["stop"]
+    report.path.write_text(json.dumps(data))
+    loaded = ev.Report.load(report.path, roots)
+    (run,) = loaded.runs
+    assert (run.refused, run.stop) == ("", "")
+    assert "refused" not in ev.render_sheet(loaded)
+
+
+def test_the_earliest_due_question_stresses_the_weekday_check(made_up: Any) -> None:
+    assert "weekday_mismatch" in made_up.by_id["earliest-due"].stresses

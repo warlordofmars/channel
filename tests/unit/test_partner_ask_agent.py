@@ -17,8 +17,9 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EventStreamError
 from strands.agent.conversation_manager import NullConversationManager
+from strands.hooks import AfterModelCallEvent
 from strands.models import BedrockModel
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.exceptions import EventLoopException, ModelThrottledException
@@ -26,6 +27,7 @@ from strands.types.exceptions import EventLoopException, ModelThrottledException
 from channel.partner_ask import agent as ag
 from channel.partner_ask import read_client as rc
 from channel.partner_ask import stream as st
+from channel.partner_ask import tools as tl
 from channel.partner_ask.read_client import ReadClient
 from channel.partner_ask.recorder import ReadRecorder
 from channel.partner_ask.request import AskRequest, Turn
@@ -33,6 +35,7 @@ from channel.partner_ask.swap import Profile, Project, SwapResult
 from channel.partner_ask.tools import AskSession
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    MAX_TOKENS,
     MCP_URL,
     PASS2,
     ROW_1,
@@ -202,13 +205,19 @@ def test_build_ask_agent_has_exactly_three_tools_and_nothing_attached() -> None:
     assert isinstance(agent.tool_executor, SequentialToolExecutor)
     assert agent.messages == []
     assert agent.system_prompt == ag.ask_system_prompt(PROFILE)
-    # Every hook is one Strands registers for itself; Channel attaches none.
-    for callbacks in agent.hooks._registered_callbacks.values():
+    # Every hook is one Strands registers for itself, but one: Channel's retry of a
+    # model turn whose stream failed on Bedrock's side, which re-asks the model only.
+    ours = []
+    for event_type, callbacks in agent.hooks._registered_callbacks.items():
         for entry in callbacks:
             owner = getattr(entry.callback, "__self__", entry.callback)
+            if isinstance(owner, ag.ServerErrorRetry):
+                ours.append(event_type)
+                continue
             assert type(owner).__module__.startswith("strands") or owner.__module__.startswith(
                 "strands"
             ), entry
+    assert ours == [AfterModelCallEvent]
 
 
 # --- the prompt seams (ADR-0012 Decision 1) ----------------------------------------------
@@ -839,3 +848,277 @@ async def test_a_checked_answer_over_400_units_is_unavailable_and_logged_so(
     run = await ask(model)
     assert run.events[-2:] == [_error("unavailable", True, [R2_LINK]), DONE]
     assert _end_line(spies)[0] == "unavailable"
+
+
+# --- live run 1: refused tries and the stop, as codes on the end line ---------------------
+
+
+async def test_refused_tries_reach_the_end_line_as_codes_never_text(ask: Any, spies: Spies) -> None:
+    marked = {**UNSUPPORTED_STATEMENT, "text": "STATEMENT-MARK says 99 reviews."}
+    model = ScriptedModel(
+        [call("map")],
+        [call("rows", **ROWS)],
+        [call("submit_answer", statements=[UNSUPPORTED_STATEMENT])],
+        [call("submit_answer", statements=[marked])],
+    )
+    run = await ask(model)
+    assert run.events[-2:] == [_error("not_supported", False, [R2_LINK]), DONE]
+    outcome, report = _end_line(spies)
+    assert outcome == "not_supported"
+    assert report["tries"] == "2"
+    assert (
+        report["refused"] == "unlisted_number+count_noun/unlisted_number+unlisted_name+count_noun"
+    )
+    assert report["stop"] == "no_answer_passed_the_check"
+    logged = spies.text()
+    for content in ("STATEMENT-MARK", "99 reviews", "Statement 1", "count_noun was"):
+        assert content not in logged, content
+
+
+async def test_no_submission_says_so_on_the_end_line(ask: Any, spies: Spies) -> None:
+    await ask(ScriptedModel(["MODEL-TEXT-MARK"]))
+    outcome, report = _end_line(spies)
+    assert (outcome, report["stop"], report["tries"]) == (
+        "not_supported",
+        "no_answer_was_submitted",
+        "0",
+    )
+    assert "refused" not in report
+    assert "MODEL-TEXT-MARK" not in spies.text()
+
+
+async def test_a_model_failure_names_only_its_type_on_the_end_line(ask: Any, spies: Spies) -> None:
+    await ask(ScriptedModel([RuntimeError("SECRET-WORDING")]))
+    outcome, report = _end_line(spies)
+    assert (outcome, report["stop"]) == ("unavailable", "agent_failed:_RuntimeError")
+    assert "SECRET-WORDING" not in spies.text()
+
+
+async def test_a_read_that_ends_the_question_names_its_code_on_the_end_line(
+    ask: Any, spies: Spies
+) -> None:
+    partner = Partner()
+    partner.queue = [lambda a: refusal(503, "ask_off", False)]
+    await ask(ScriptedModel([call("map")]), partner)
+    assert _end_line(spies)[1]["stop"] == "refused:ask_off"
+
+
+# --- live run 1: an answer cut off at the model's output cap -------------------------------
+
+LONG = [TOTAL_STATEMENT] * 8
+
+
+async def test_a_cut_off_answer_is_a_refused_try_and_the_model_is_told_to_shorten_it(
+    ask: Any, spies: Spies
+) -> None:
+    model = ScriptedModel(
+        [call("map")],
+        [call("rows", **ROWS)],
+        [call("submit_answer", statements=LONG), MAX_TOKENS],
+        [call("submit_answer", statements=[TOTAL_STATEMENT])],
+    )
+    run = await ask(model)
+    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    outcome, report = _end_line(spies)
+    assert outcome == "answer"
+    assert (report["tries"], report["refused"]) == ("2", "answer_too_long")
+    assert "stop" not in report
+    # Channel's words reach the model as the next message; the cut-off call never ran.
+    retry = model.seen[3].messages
+    assert retry[-1] == {"role": "user", "content": [{"text": tl.CUT_OFF}]}
+    assert "incomplete due to maximum token limits" in json.dumps(retry[-2])
+    assert len(run.partner.calls) == 2
+
+
+async def test_a_second_cut_off_ends_in_not_supported_not_unavailable(
+    ask: Any, spies: Spies
+) -> None:
+    model = ScriptedModel(
+        [call("map")],
+        [call("rows", **ROWS)],
+        [call("submit_answer", statements=LONG), MAX_TOKENS],
+        ["Still too long", MAX_TOKENS],
+        [call("map")],
+    )
+    run = await ask(model)
+    assert run.events == [MAP_STEP, ROWS_STEP, _error("not_supported", False, [R2_LINK]), DONE]
+    assert len(model.seen) == 4
+    _, report = _end_line(spies)
+    assert report["refused"] == "answer_too_long/answer_too_long"
+    assert report["stop"] == "answer_too_long_on_the_last_try"
+
+
+async def test_a_cut_off_after_a_refusal_uses_the_last_try(ask: Any, spies: Spies) -> None:
+    model = ScriptedModel(
+        [call("map")],
+        [call("rows", **ROWS)],
+        [call("submit_answer", statements=[UNSUPPORTED_STATEMENT])],
+        [call("submit_answer", statements=LONG), MAX_TOKENS],
+        [call("map")],
+    )
+    run = await ask(model)
+    assert run.events[-2:] == [_error("not_supported", False, [R2_LINK]), DONE]
+    _, report = _end_line(spies)
+    assert report["refused"] == "unlisted_number+count_noun/answer_too_long"
+
+
+async def test_a_cut_off_with_no_turn_left_ends_in_not_supported(ask: Any, spies: Spies) -> None:
+    turns = [[call("map", station="")] for _ in range(ag.MAX_TURNS - 1)]
+    model = ScriptedModel(*turns, ["cut", MAX_TOKENS], [call("map")])
+    run = await ask(model)
+    assert run.events == [_error("not_supported", False), DONE]
+    assert len(model.seen) == ag.MAX_TURNS
+    _, report = _end_line(spies)
+    assert (report["refused"], report["stop"]) == (
+        "answer_too_long",
+        "answer_too_long_with_no_turn_left",
+    )
+
+
+async def test_the_retry_gets_only_the_turns_left(ask: Any) -> None:
+    turns = [[call("map", station="")] for _ in range(ag.MAX_TURNS - 3)]
+    model = ScriptedModel(*turns, ["cut", MAX_TOKENS], *[[call("map", station="")]] * 5)
+    run = await ask(model)
+    assert run.events == [_error("not_supported", False), DONE]
+    assert len(model.seen) == ag.MAX_TURNS
+
+
+def test_the_prompt_says_how_to_answer_a_long_list() -> None:
+    assert "1 to 8 statements" in ag.ASK_TEMPLATE
+    assert "give the count and the few rows that matter" in ag.ASK_TEMPLATE
+    assert "at most 8" in tl.CUT_OFF and "give the count and the few rows that matter" in tl.CUT_OFF
+
+
+# --- one retry of a model turn whose stream failed on Bedrock's side ------------------------
+
+SERVER_CODES = [
+    "serviceUnavailableException",
+    "internalServerException",
+    "modelStreamErrorException",
+]
+ROOM = 60.0  # a deadline with room for a retry; the ``ask`` default (10 s) has none
+
+
+def _stream_error(code: str) -> EventStreamError:
+    """A failure that arrives inside ConverseStream's event stream, which botocore never retries."""
+    return EventStreamError({"Error": {"Code": code, "Message": "made-up"}}, "ConverseStream")
+
+
+@pytest.fixture
+def no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ag, "_MODEL_RETRY_PAUSE_SECONDS", 0.0)
+
+
+@pytest.mark.parametrize("code", SERVER_CODES)
+async def test_a_server_error_in_the_stream_asks_the_model_once_more(
+    ask: Any, spies: Spies, no_pause: None, code: str
+) -> None:
+    model = ScriptedModel(
+        [call("map")],
+        [call("rows", **ROWS)],
+        [_stream_error(code)],
+        [call("submit_answer", statements=[TOTAL_STATEMENT])],
+    )
+    run = await ask(model, deadline=ROOM)
+    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    # The same turn, asked again: no read ran twice and nothing was recorded twice.
+    assert model.seen[3].messages == model.seen[2].messages
+    assert len(run.partner.calls) == 2
+    assert [e["read"] for e in run.events if isinstance(e, dict) and e["type"] == "step"] == [
+        "r1",
+        "r2",
+    ]
+    _, report = _end_line(spies)
+    assert (report["model_retries"], report["tries"], report["reads"]) == ("1", "1", "2")
+
+
+async def test_each_model_turn_may_be_retried_once(ask: Any, spies: Spies, no_pause: None) -> None:
+    error = _stream_error("serviceUnavailableException")
+    model = ScriptedModel(
+        [call("map")],
+        [error],
+        [call("rows", **ROWS)],
+        [error],
+        [call("submit_answer", statements=[TOTAL_STATEMENT])],
+    )
+    run = await ask(model, deadline=ROOM)
+    assert _answer_of(run)
+    assert _end_line(spies)[1]["model_retries"] == "2"
+
+
+@pytest.mark.parametrize(
+    ("code", "ends"),
+    [
+        ("serviceUnavailableException", ("model_busy", True)),
+        ("internalServerException", ("unavailable", True)),
+        ("modelStreamErrorException", ("unavailable", True)),
+    ],
+)
+async def test_a_second_server_error_ends_the_question_as_it_did_before(
+    ask: Any, spies: Spies, no_pause: None, code: str, ends: tuple[str, bool]
+) -> None:
+    model = ScriptedModel(
+        [call("map")], [_stream_error(code)], [_stream_error(code)], [call("map")]
+    )
+    run = await ask(model, deadline=ROOM)
+    assert run.events == [MAP_STEP, _error(*ends), DONE]
+    assert len(model.seen) == 3
+    assert _end_line(spies)[1]["model_retries"] == "1"
+
+
+async def test_no_retry_when_the_deadline_leaves_no_room(
+    ask: Any, spies: Spies, no_pause: None
+) -> None:
+    model = ScriptedModel(
+        [call("map")], [_stream_error("serviceUnavailableException")], [call("map")]
+    )
+    run = await ask(model, deadline=ag.MODEL_RETRY_ROOM_SECONDS - 1)
+    assert run.events == [MAP_STEP, _error("model_busy", True), DONE]
+    assert len(model.seen) == 2
+    assert "model_retries" not in _end_line(spies)[1]
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        ModelThrottledException("made-up"),  # throttling keeps its own path
+        _client_error("ServiceUnavailableException"),  # botocore has already retried it
+        _stream_error("validationException"),  # not the server's failing
+    ],
+)
+async def test_other_failures_are_never_retried_here(
+    ask: Any, spies: Spies, no_pause: None, failure: Exception
+) -> None:
+    model = ScriptedModel([failure], [call("map")])
+    await ask(model, deadline=ROOM)
+    assert len(model.seen) == 1
+    assert "model_retries" not in _end_line(spies)[1]
+
+
+def test_a_server_error_is_found_through_wrapping_exceptions() -> None:
+    inner = _stream_error("internalServerException")
+    try:
+        try:
+            raise inner
+        except EventStreamError as exc:
+            raise EventLoopException(exc, {}) from exc
+    except EventLoopException as wrapped:
+        assert ag._is_stream_server_error(wrapped)
+    assert not ag._is_stream_server_error(RuntimeError("internalServerException"))
+
+
+async def test_with_no_deadline_known_a_retry_is_allowed(no_pause: None) -> None:
+    retry = ag.ServerErrorRetry(None)
+    failed = AfterModelCallEvent(
+        agent=MagicMock(), invocation_state={}, exception=_stream_error("internalServerException")
+    )
+    await retry.after_model_call(failed)
+    assert failed.retry is True and retry.retries == 1
+    # A hook that already asked for a retry is left alone, and counts nothing.
+    again = AfterModelCallEvent(
+        agent=MagicMock(), invocation_state={}, exception=_stream_error("internalServerException")
+    )
+    again.retry = True
+    other = ag.ServerErrorRetry(None)
+    await other.after_model_call(again)
+    assert again.retry is True and other.retries == 0

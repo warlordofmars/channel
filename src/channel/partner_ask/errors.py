@@ -12,8 +12,11 @@ Two ways a question ends early, matching contract v1 §8
   then ``done``.
 
 Each carries a ``reason`` for the log line. A reason is Channel's own
-short text. It never holds a pass, the secret, a question, a turn, a
-tool's arguments or answer, or the partner's wording (contract rule 1.6).
+short text, plus at most an exception's type name or one of Channel's
+codes. It never holds a pass, the secret, a question, a turn, a tool's
+arguments or answer, model text, an exception's message, or the partner's
+wording (contract rule 1.6). A ``StreamStop``'s reason is logged as
+``stop=`` on the question's end line, through ``stream.log_detail``.
 """
 
 from __future__ import annotations
