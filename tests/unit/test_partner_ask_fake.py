@@ -17,7 +17,6 @@ import json
 import os
 import stat
 import time
-from collections.abc import AsyncIterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -25,6 +24,7 @@ import httpx
 import pytest
 from jose import jwt as jose_jwt
 
+from channel.partner_ask import agent as agent_mod
 from channel.partner_ask import app as app_mod
 from channel.partner_ask import pass_check as pc
 from channel.partner_ask import settings as ps
@@ -39,7 +39,6 @@ from channel.partner_ask.errors import (
     daily_limit,
 )
 from channel.partner_ask.read_client import MAX_STRUCTURED_BYTES, ReadClient, ToolAnswer
-from channel.partner_ask.stream import AskContext
 from tests.partner_ask_fake import (
     PLANTED_ORDERS,
     TOOLS,
@@ -49,6 +48,7 @@ from tests.partner_ask_fake import (
 from tests.partner_ask_fake.__main__ import _write_private
 from tests.partner_ask_fake.query import compact_size
 from tests.partner_ask_fake.server import asgi_app
+from tests.unit._partner_ask_script import ScriptedModel, call
 
 CLOCK_KEYS = ("now", "today", "weekday", "time_zone")
 
@@ -778,22 +778,17 @@ async def test_planted_orders_reach_only_data_fields() -> None:
 # --- Channel's ask app, end to end ------------------------------------------------
 
 
-async def test_channels_ask_app_runs_against_the_fake(
-    fake: FakePartner, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def _ask_the_fake(
+    fake: FakePartner, model: ScriptedModel, monkeypatch: pytest.MonkeyPatch
+) -> list[dict[str, Any]]:
+    """``POST /api/ask`` through Channel's real ask app and agent, wired to the fake.
+
+    Only the model is scripted; the pass check, swap, read client, recorder
+    and answer check are Channel's own.
+    """
     monkeypatch.delenv("CHANNEL_ORIGIN_VERIFY_SECRET", raising=False)
     monkeypatch.delenv("CHANNEL_ORIGIN_VERIFY_PARAM", raising=False)
-    seen: dict[str, Any] = {}
-
-    async def answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
-        await ctx.reads.list_tools()
-        yield {"type": "step", "read": "r1", "tool": "rows", "station": "station-a"}
-        answer = await ctx.reads.call("dataset_rows", _work(count_by="status"))
-        seen["counts"] = answer.structured and answer.structured["counts"]
-        seen["projects"] = [p.id for p in ctx.swap.projects]
-        raise StreamStop("not_supported", "a stand-in answerer for this test")
-
-    monkeypatch.setattr(app_mod, "_answerer", answerer)
+    monkeypatch.setattr(agent_mod, "_new_model", lambda name: model)
     body = {"v": 1, "pass": fake.mint_pass1(), "question": "Made up?", "station": None, "turns": []}
     with fake.wired(app_mod):
         transport = httpx.ASGITransport(app=app_mod.app)
@@ -803,24 +798,129 @@ async def test_channels_ask_app_runs_against_the_fake(
             resp = await client.post("/api/ask", json=body, headers={"origin": fake.app_origin})
     assert resp.status_code == 200
     assert resp.headers["access-control-allow-origin"] == fake.app_origin
-    events = [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
-    assert [event["type"] for event in events] == ["step", "error", "done"]
-    assert events[1]["code"] == "not_supported"
-    assert seen == {
-        "counts": [
-            {"value": "open", "rows": 6},
-            {"value": "done", "rows": 3},
-            {"value": "late", "rows": 3},
-        ],
-        "projects": ["project-a", "project-b"],
-    }
+    assert os.environ.get(ps.SETTINGS_ENV) != fake.settings_json()  # restored on the way out
+    return [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+
+
+def _fenced(text: str, name: str) -> Any:
+    start = text.index(f"<<<{name}\n") + len(name) + 4
+    return json.loads(text[start : text.index(f"\n{name}>>>", start)])
+
+
+async def test_channels_ask_app_runs_against_the_fake(
+    fake: FakePartner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = ScriptedModel(
+        [call("rows", station="station-a", id="table-a", count_by="status")],
+        ["No answer is submitted, so none can stream."],
+    )
+    events = await _ask_the_fake(fake, model, monkeypatch)
+    assert events == [
+        {
+            "v": 1,
+            "type": "step",
+            "read": "r1",
+            "tool": "rows",
+            "station": "station-a",
+            "dataset": "table-a",
+        },
+        {
+            "v": 1,
+            "type": "error",
+            "code": "not_supported",
+            "retryable": False,
+            "read": [
+                {"read": "r1", "station": "station-a", "dataset": "table-a", "title": "Work items"}
+            ],
+        },
+        {"v": 1, "type": "done"},
+    ]
+    prompt = model.seen[0].messages[0]["content"][0]["text"]
+    assert [p["id"] for p in _fenced(prompt, "PROJECTS")] == ["project-a", "project-b"]
+    (read,) = model.seen[1].tool_results()
+    assert _fenced(read, "READ r1")["counts"] == [
+        {"value": "open", "rows": 6},
+        {"value": "done", "rows": 3},
+        {"value": "late", "rows": 3},
+    ]
     assert [(c.endpoint, c.method) for c in fake.calls] == [
         ("jwks", "GET"),
         ("swap", "POST"),
         ("read", "tools/list"),
         ("read", "tools/call"),
     ]
-    assert os.environ.get(ps.SETTINGS_ENV) != fake.settings_json()  # restored on the way out
+
+
+async def test_a_checked_answer_streams_from_the_fake_through_the_route(
+    fake: FakePartner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    open_items = {
+        "station": "station-a",
+        "id": "table-a",
+        "where": [{"field": "status", "op": "=", "value": "open"}],
+        "columns": ["status"],
+    }
+    statements = [
+        {
+            "text": "6 items are open.",
+            "project": "project-a",
+            "facts": [{"read": "r2", "kind": "total", "value": 6}],
+        },
+        {
+            "text": "An item is open.",
+            "project": "project-a",
+            "facts": [
+                {
+                    "read": "r2",
+                    "kind": "cell",
+                    "row": "station-a/table-a/2",
+                    "column": "status",
+                    "value": "open",
+                }
+            ],
+        },
+    ]
+    model = ScriptedModel(
+        [call("map", station="station-a")],
+        [call("rows", **open_items)],
+        [call("submit_answer", statements=statements)],
+    )
+    events = await _ask_the_fake(fake, model, monkeypatch)
+    assert [e["type"] for e in events] == ["step", "step", "answer", "done"]
+    source = {
+        "read": "r2",
+        "tool": "rows",
+        "station": "station-a",
+        "dataset": "table-a",
+        "title": "Work items",
+        "updated_at": "Mon 2027-01-04T09:00:00-05:00",
+        "complete": True,
+        "given": 6,
+        "total": 6,
+    }
+    assert events[2]["statements"] == [
+        {
+            "text": "6 items are open.",
+            "partial": False,
+            "sources": [{**source, "ref": None, "as_of": None}],
+        },
+        {
+            "text": "An item is open.",
+            "partial": False,
+            "sources": [
+                {
+                    **source,
+                    "ref": "station-a/table-a/2",
+                    "as_of": "Mon 2027-01-04T08:15:00-05:00",
+                }
+            ],
+        },
+    ]
+    assert [(c.endpoint, c.method) for c in fake.calls][-3:] == [
+        ("read", "tools/list"),
+        ("read", "tools/call"),
+        ("read", "tools/call"),
+    ]
 
 
 # --- the local server mode -------------------------------------------------------

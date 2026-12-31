@@ -9,6 +9,7 @@ branch of §8's order. Every value is made up.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from collections.abc import AsyncIterator
 from typing import Any
@@ -17,12 +18,24 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from channel.partner_ask import agent as agent_mod
 from channel.partner_ask import app as app_mod
+from channel.partner_ask import read_client as rc_mod
 from channel.partner_ask import settings as ps
+from channel.partner_ask import stream as stream_mod
 from channel.partner_ask.errors import ASK_OFF, Refused, StreamStop, daily_limit
 from channel.partner_ask.pass_check import KeySetUnavailable, PassClaims, PassInvalid
+from channel.partner_ask.read_client import ReadClient
 from channel.partner_ask.stream import AskContext
+from channel.partner_ask.swap import Profile, Project, SwapResult
 from channel.startup import PLACEHOLDER_VALUE
+from tests.unit._partner_ask_script import (
+    CELL_STATEMENT,
+    TOTAL_STATEMENT,
+    Partner,
+    ScriptedModel,
+    call,
+)
 
 ORIGIN = "https://app.partner.example.test"
 OTHER_ORIGIN = "https://elsewhere.example.test"
@@ -90,8 +103,12 @@ def _setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["verify"].append((token, settings, keyset))
         return PassClaims(sub="person-1", jti="jti-1", iat=1, exp=121)
 
-    swap_result = MagicMock()
-    swap_result.token = "made.up.pass-two"
+    swap_result = SwapResult(
+        token="made.up.pass-two",
+        expires_in=180,
+        profile=Profile(name="Helper-Name-A", length="short", lead="answer"),
+        projects=(Project("project-a", ("Project A",), ("station-a",)),),
+    )
 
     async def fake_swap(pass1: str, settings: Any, **kw: Any) -> Any:
         calls["swap"].append(pass1)
@@ -100,6 +117,8 @@ def _setup(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(app_mod, "verify_partner_pass", fake_verify)
     monkeypatch.setattr(app_mod, "swap_pass", fake_swap)
     monkeypatch.setattr(app_mod, "ReadClient", FakeReads)
+    # A model that ends its turn without reading or answering.
+    monkeypatch.setattr(agent_mod, "_new_model", lambda name: ScriptedModel())
     calls["swap_result"] = swap_result
     return calls
 
@@ -209,7 +228,7 @@ async def test_preflight_while_switched_off_still_answers_the_origin(
 # --- The good path ---------------------------------------------------------
 
 
-async def test_a_good_question_opens_the_stream_and_the_stand_in_ends_it(
+async def test_a_good_question_opens_the_stream_and_the_agent_answers_in_it(
     _setup: dict[str, Any],
 ) -> None:
     resp = await _post()
@@ -247,7 +266,7 @@ async def test_the_answerer_gets_the_question_pass_claims_and_swap(
     assert ctx.reads is FakeReads.instances[0]
 
 
-async def test_the_stand_in_passes_on_a_read_refusal() -> None:
+async def test_a_refused_tools_list_ends_the_question_with_its_code() -> None:
     FakeReads.list_error = StreamStop("ask_off", "read address answered ask_off")
     resp = await _post()
     assert _events(resp) == [
@@ -487,3 +506,74 @@ async def test_logs_hold_no_pass_question_or_secret(monkeypatch: pytest.MonkeyPa
     assert "jti-1" in logged
     assert "pass_invalid" in logged
     assert "question_invalid" in logged
+
+
+# --- #662: the route end to end, with the agent behind it ------------------------------
+
+
+async def test_a_question_is_answered_end_to_end_through_the_route(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real app, stream, agent loop, tools, recorder, check and ReadClient.
+
+    Only the model (scripted) and the partner (an httpx MockTransport) are
+    stand-ins, and the pass check and swap are faked as in every test here.
+    """
+    partner = Partner()
+    monkeypatch.setattr(
+        app_mod, "ReadClient", functools.partial(ReadClient, transport=partner.transport())
+    )
+    model = ScriptedModel(
+        ["Unchecked words that must never stream.", call("map")],
+        [call("rows", station="station-a", id="table-a")],
+        [call("submit_answer", statements=[TOTAL_STATEMENT, CELL_STATEMENT])],
+    )
+    monkeypatch.setattr(agent_mod, "_new_model", lambda name: model)
+    spies = [MagicMock() for _ in range(4)]
+    for module, spy in zip((app_mod, agent_mod, stream_mod, rc_mod), spies, strict=True):
+        monkeypatch.setattr(module, "logger", spy)
+
+    resp = await _post()
+
+    assert resp.status_code == 200
+    _assert_cors(resp)
+    events = _events(resp)
+    assert [e["type"] for e in events] == ["step", "step", "answer", "done"]
+    assert events[0] == {
+        "v": 1,
+        "type": "step",
+        "read": "r1",
+        "tool": "map",
+        "station": None,
+        "dataset": None,
+    }
+    assert events[1]["read"] == "r2" and events[1]["dataset"] == "table-a"
+    statements = events[2]["statements"]
+    assert [s["text"] for s in statements] == [TOTAL_STATEMENT["text"], CELL_STATEMENT["text"]]
+    assert {src["read"] for s in statements for src in s["sources"]} == {"r2"}
+    assert "Unchecked words" not in resp.text
+    assert partner.listed == 1
+    assert [name for name, _ in partner.calls] == ["station_map", "dataset_rows"]
+    # The model was told the question, and never the profile's display name.
+    assert QUESTION in model.seen[0].text()
+    assert all("Helper-Name-A" not in seen.text() for seen in model.seen)
+    logged = "\n".join(repr(spy.mock_calls) for spy in spies)
+    for content in (QUESTION, PASS_1, "made.up.pass-two", "Table A", "2 reviews", SECRET):
+        assert content not in logged
+    assert "outcome=%s" in logged and "'answer'" in logged
+
+
+async def test_a_read_refused_mid_question_ends_the_stream_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    partner = Partner()
+    partner.queue = [
+        lambda args: httpx.Response(503, json={"v": 1, "code": "ask_off", "retryable": False})
+    ]
+    monkeypatch.setattr(
+        app_mod, "ReadClient", functools.partial(ReadClient, transport=partner.transport())
+    )
+    monkeypatch.setattr(agent_mod, "_new_model", lambda name: ScriptedModel([call("map")]))
+    events = _events(await _post())
+    assert [e["type"] for e in events] == ["step", "error", "done"]
+    assert events[1] == {"v": 1, "type": "error", "code": "ask_off", "retryable": False, "read": []}

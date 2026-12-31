@@ -36,6 +36,9 @@ channel/
 │       │   ├── read_client.py # The partner's read-only MCP address: tools/list + ≤12 reads, one at a time (§4)
 │       │   ├── stream.py      # The event stream (§7): step* → answer|error → done, keep-alive, 100 s deadline
 │       │   ├── answer_check.py # Plain-code check of a submit_answer call against this question's reads (#656)
+│       │   ├── agent.py       # build_ask_agent (3 tools, no hooks/memory) + seam-built prompt + ask_answerer (#662)
+│       │   ├── tools.py       # map / rows / submit_answer in Channel's wording; fenced read results; 2 tries (#662)
+│       │   ├── recorder.py    # Read recorder (r1.., steps, 12 reads, 96 KB) + the §7 answer event built from reads (#662)
 │       │   ├── errors.py      # Pre-stream refusals and stream error codes (§8)
 │       │   ├── settings.py    # The partner's private settings from one SSM entry; fails closed to "off"
 │       │   └── pass_check.py  # Strict ES256 verifier for the partner's one-question pass + key-set cache

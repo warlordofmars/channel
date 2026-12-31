@@ -2046,8 +2046,23 @@ def test_ask_function_runs_the_ask_app_with_its_limits(env, dev_template, prod_t
     assert "TracingConfig" not in props
 
 
-def test_ask_role_reads_its_two_parameters_and_nothing_else(dev_template):
-    """Exactly the partner-ask and origin-verify parameters, and basic logging.
+# The three models the ask agent may use (#662): each foundation model, in
+# any region a ``us.*`` profile routes to, and each us inference profile.
+ASK_BEDROCK_RESOURCES = sorted(
+    [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-4-6-v1",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/"
+        "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-opus-4-6-v1",
+    ]
+)
+
+
+def test_ask_role_reads_its_parameters_invokes_its_models_and_nothing_else(dev_template):
+    """The partner-ask and origin-verify parameters, Bedrock on three models, basic logging.
 
     Resources are compared as a whole, not searched for forbidden words: a
     grant on another parameter appears as a logical-id ``Ref`` (for example
@@ -2058,13 +2073,25 @@ def test_ask_role_reads_its_two_parameters_and_nothing_else(dev_template):
     assert len(managed) == 1
     assert "service-role/AWSLambdaBasicExecutionRole" in json.dumps(managed[0])
     statements = _ask_role_statements(dev_template)
-    assert len(statements) == 2
-    granted = sorted(json.dumps(st["Resource"], sort_keys=True) for st in statements)
+    assert len(statements) == 3
+
+    bedrock = [st for st in statements if "bedrock" in json.dumps(st["Action"])]
+    assert len(bedrock) == 1
+    assert bedrock[0]["Effect"] == "Allow"
+    assert sorted(bedrock[0]["Action"]) == [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream",
+    ]
+    assert sorted(bedrock[0]["Resource"]) == ASK_BEDROCK_RESOURCES
+    assert "Condition" not in bedrock[0]
+
+    ssm = [st for st in statements if st is not bedrock[0]]
+    granted = sorted(json.dumps(st["Resource"], sort_keys=True) for st in ssm)
     assert len(granted) == 2
     assert any("parameter/channel/dev/partner-ask" in r for r in granted)
     assert any('"Ref": "OriginVerifySecret' in r for r in granted)
     actions: set[str] = set()
-    for st in statements:
+    for st in ssm:
         acts = st["Action"]
         actions.update([acts] if isinstance(acts, str) else acts)
     assert actions <= {
@@ -2073,11 +2100,20 @@ def test_ask_role_reads_its_two_parameters_and_nothing_else(dev_template):
         "ssm:GetParameter",
         "ssm:GetParameterHistory",
     }, actions
-    resources = json.dumps([st["Resource"] for st in statements])
+    resources = json.dumps([st["Resource"] for st in ssm])
     assert "partner-ask" in resources
     assert "OriginVerifySecret" in resources
-    for forbidden in ("dynamodb", "kms", "s3", "bedrock", "jwt-secret", "agentcore"):
-        assert forbidden not in resources.lower()
+    everything = json.dumps([st["Resource"] for st in statements]).lower()
+    for forbidden in ("dynamodb", "kms", "s3", "jwt-secret", "agentcore", "stability"):
+        assert forbidden not in everything
+
+
+@pytest.mark.parametrize("env", ["dev", "prod"])
+def test_ask_function_names_its_default_model(env, dev_template, prod_template):
+    template = dev_template if env == "dev" else prod_template
+    _, fn = _resource(template, "AWS::Lambda::Function", "AskFunction")
+    env_vars = fn["Properties"]["Environment"]["Variables"]
+    assert env_vars["CHANNEL_ASK_MODEL"] == "claude-sonnet-4-6"
 
 
 def test_ask_function_url_has_no_cors_block(dev_template):
