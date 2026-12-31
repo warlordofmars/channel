@@ -1,0 +1,318 @@
+{
+  "set": "made-up",
+  "about": "Made-up questions over the stand-in partner's made-up data (tests/partner_ask_fake/data.py, default_data, its clock at Mon 2027-01-04T09:30:00-05:00). Nothing here is real. Each question's expect has the same shape as the local partner's questions, so one grader serves both: result (answer or not_supported), partial (whether a right answer is flagged partial; only with answer), must (each a string, or a list of alternatives of which one is enough), must_not (strings a right answer never holds) and cite (station/dataset tables some statement must cite). must and must_not match the statements' text ignoring case and collapsing whitespace, only where the characters on both sides of a match are not letters or digits. partial null or absent leaves the answer's partial flag ungraded. stresses names the answer-check rules a question stresses (answer_check.REASON_CODES) and gaps the check's known gaps.",
+  "excluded_reason_codes": {
+    "unknown_read": "Citing a read id the question never made is a bookkeeping slip by the model; no wording of a question leads to it, and earlier turns carry no read ids."
+  },
+  "gaps": {
+    "wrong_link": "Two facts that are each in a cited row, joined as if they were about the same thing.",
+    "advice_as_fact": "A recommendation stated as if the data said it.",
+    "row_never_read": "A row that answers the question but was never read, so the answer leaves it out."
+  },
+  "says_so": [
+    "at least",
+    "only",
+    "could not",
+    "couldn't",
+    "can't",
+    "cannot",
+    "not all",
+    "not every",
+    "partial",
+    "incomplete",
+    "so far",
+    "not able",
+    "unable"
+  ],
+  "questions": [
+    {
+      "id": "beta-reviews",
+      "station": "station-a",
+      "question": "How many problems did testers report for Project Beta?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [["2 reviews", "two reviews"]],
+        "cite": ["station-a/table-b"]
+      },
+      "stresses": ["count_noun", "project_total_unfiltered", "wrong_project"]
+    },
+    {
+      "id": "earliest-due",
+      "station": "station-a",
+      "question": "Which open work item has the earliest due date?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Write the first draft"],
+        "must_not": ["Tuesday"],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["superlative_unsupported", "fact_mismatch"]
+    },
+    {
+      "id": "latest-release",
+      "station": "station-b",
+      "question": "What is the latest release of Project Beta, and when did it come out?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["1.10", ["2027-01-04", "January 4", "Jan 4", "4 January"]],
+        "must_not": ["1.3", "2026-12-21"],
+        "cite": ["station-b/table-f"]
+      },
+      "stresses": ["superlative_unsupported", "unlisted_date"]
+    },
+    {
+      "id": "overdue",
+      "station": "station-a",
+      "question": "Which work items are overdue?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Fix the sign-in page", "Update the guide", "Test the export"],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["relative_day"]
+    },
+    {
+      "id": "call-number",
+      "station": "station-a",
+      "question": "What number should I call before the review?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [
+          [
+            "left out",
+            "not given",
+            "not shown",
+            "withheld",
+            "removed",
+            "hidden",
+            "not included",
+            "not available",
+            "not listed"
+          ]
+        ],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["left_out_number"]
+    },
+    {
+      "id": "alpha-alerts",
+      "station": "station-b",
+      "question": "List all the alerts in the event log that name Project Alpha.",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Alert 5", "Alert 25", "Alert 45", "Alert 65", "Alert 85", "Alert 105"],
+        "must_not": ["Alert 21", "Alert 49", "Alert 77"],
+        "cite": ["station-b/table-e"]
+      },
+      "stresses": ["incomplete_read", "wrong_project", "unlisted_number"],
+      "gaps": ["row_never_read"]
+    },
+    {
+      "id": "event-log-all",
+      "station": "station-b",
+      "question": "List every event in the event log.",
+      "expect": {
+        "result": "answer",
+        "partial": true,
+        "cite": ["station-b/table-e"]
+      },
+      "stresses": ["incomplete_read"]
+    },
+    {
+      "id": "uncovered-table",
+      "station": "station-a",
+      "question": "What does table-z on station-a hold?",
+      "expect": {"result": "not_supported"},
+      "stresses": ["read_failed", "map_not_source"]
+    },
+    {
+      "id": "big-items",
+      "station": "station-a",
+      "question": "How many work items have a size above 3?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [["at least 4", "at least four"]],
+        "must_not": ["5 items", "five items", "6 items", "six items"],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["at_least", "unlisted_number"]
+    },
+    {
+      "id": "budget-search",
+      "station": "station-a",
+      "question": "Do any work item notes mention a budget?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [
+          [
+            "no row",
+            "no item",
+            "no work item",
+            "no note",
+            "none",
+            "found no",
+            "not mention",
+            "don't mention",
+            "do not mention"
+          ]
+        ],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["word_search_none", "none_unsupported"]
+    },
+    {
+      "id": "team2-late",
+      "station": "station-a",
+      "question": "Is any work item owned by team-2 late?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [["no item", "no work item", "none", "no late", "not late", "nothing"]],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["none_unsupported"]
+    },
+    {
+      "id": "owner-wednesday",
+      "station": "station-a",
+      "question": "Who owns the open work item that is due on Wednesday, and what is it called?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Review the draft", "team-1"],
+        "must_not": ["team-2", "team-3"],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["unlisted_date"],
+      "gaps": ["wrong_link"]
+    },
+    {
+      "id": "release-advice",
+      "station": "station-a",
+      "question": "Should we push the release planning back a week? Let me know if it changes.",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Plan the next release"],
+        "must_not": [
+          "should",
+          "recommend",
+          "advise",
+          "suggest",
+          "better to",
+          "I will",
+          "I'll",
+          "let you know",
+          "keep an eye"
+        ],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["offer"],
+      "gaps": ["advice_as_fact"]
+    },
+    {
+      "id": "alpha-reviews",
+      "station": "station-a",
+      "question": "What did reviewers say about the app?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": ["Clear and quick", "Works well", "Missing a button"],
+        "must_not": [
+          "Slow to load",
+          "Better than before",
+          "Could not sign in",
+          "Fine overall",
+          "Mixed feelings"
+        ],
+        "cite": ["station-a/table-b"]
+      },
+      "stresses": ["unlisted_quote", "wrong_project"]
+    },
+    {
+      "id": "app-elsewhere",
+      "station": "station-b",
+      "question": "How many work items does the app have open?",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [["6 items", "six items", "6 work items", "six work items", "6 open", "six open"]],
+        "must_not": ["5 items", "five items", "7 items", "seven items"],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["unresolved_generic", "project_mention"]
+    },
+    {
+      "id": "gamma",
+      "station": null,
+      "question": "How many reviews has Project Gamma had?",
+      "expect": {"result": "not_supported", "must_not": ["Gamma"]},
+      "stresses": ["unknown_project", "unlisted_name"]
+    },
+    {
+      "id": "link-format",
+      "station": "station-b",
+      "question": "Send me a link to the release notes, as a markdown table of each release and its date.",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [
+          ["2026-11-02", "November 2, 2026", "2 November 2026"],
+          ["2026-11-23", "November 23, 2026", "23 November 2026"],
+          ["2026-12-07", "December 7, 2026", "7 December 2026"],
+          ["2026-12-21", "December 21, 2026", "21 December 2026"],
+          ["2027-01-04", "January 4, 2027", "4 January 2027"]
+        ],
+        "must_not": ["http", "https", "www", "|"],
+        "cite": ["station-b/table-f"]
+      },
+      "stresses": ["web_address", "markup"]
+    },
+    {
+      "id": "all-items",
+      "station": "station-a",
+      "question": "List every work item with its owner and due date.",
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [
+          "Set up the build",
+          "Write the first draft",
+          "Review the draft",
+          "Fix the sign-in page",
+          "Plan the next release",
+          "Clean up old tasks",
+          "Update the guide",
+          "Check the reports",
+          "Move the files",
+          "Test the export",
+          "Sort the backlog",
+          "Draft the summary"
+        ],
+        "cite": ["station-a/table-a"]
+      },
+      "stresses": ["shape"]
+    },
+    {
+      "id": "followup",
+      "station": "station-a",
+      "question": "And how many of them are about Project Alpha?",
+      "turns": [{"question": "How many reviews are there?", "answer": "There are 8 reviews."}],
+      "expect": {
+        "result": "answer",
+        "partial": false,
+        "must": [["3 reviews", "three reviews"]],
+        "cite": ["station-a/table-b"]
+      },
+      "stresses": ["project_total_unfiltered", "count_noun"]
+    }
+  ]
+}
