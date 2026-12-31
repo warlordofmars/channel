@@ -151,7 +151,8 @@ async def test_a_thirteenth_read_is_refused_with_no_step_and_no_request() -> Non
 def _big_rows(cells: int) -> dict[str, Any]:
     """A rows answer of about ``cells`` x 1 KB, under §4.4's 22,528 bytes."""
     return rows_answer(
-        rows=[{"ref": f"station-a/table-a/{i}", "note": "x" * 1000} for i in range(cells)]
+        rows=[{"ref": f"station-a/table-a/{i}", "note": "x" * 1000} for i in range(cells)],
+        total=cells,
     )
 
 
@@ -456,3 +457,84 @@ def test_a_statement_the_reads_cannot_back_is_an_error_not_a_guess(fact: Fact) -
     failed = RecordedRead("r3", "rows", dict(ROWS), None)
     with pytest.raises(ValueError):
         rec.answer_event((Statement("t", None, (fact,)),), (ROWS_READ, failed))
+
+
+# --- review 3–6: bounded fields, UTF-16 lengths, rows past total, unencodable arguments ----
+
+EMOJI = "\U0001f600"  # one code point, two UTF-16 units
+
+
+@pytest.mark.parametrize(
+    "tool,answer",
+    [
+        ("rows", rows_answer(updated_at="u" * 65)),
+        ("rows", rows_answer(updated_at=EMOJI * 33)),  # 33 code points, 66 units
+        ("rows", rows_answer(rows=[{**ROW_1, "ref": "r" * 201}])),
+        ("rows", rows_answer(rows=[{**ROW_1, "ref": EMOJI * 101}])),
+        ("rows", rows_answer(rows=[{**ROW_1, "checked": "c" * 65}])),
+        ("rows", rows_answer(as_of_column="data.at", rows=[{**ROW_1, "data": {"at": EMOJI * 33}}])),
+        ("map", map_answer(now="n" * 65)),
+    ],
+)
+async def test_a_partner_field_over_its_bound_makes_the_read_uncitable(
+    tool: str, answer: dict[str, Any]
+) -> None:
+    partner = Partner()
+    partner.queue = [lambda a: answer]
+    h = Harness(partner)
+    args = dict(ROWS) if tool == "rows" else {}
+    outcome = await h.read(tool, args)
+    assert outcome.refused == "oversize"
+    assert outcome.read == "r1" and outcome.result is None
+    assert h.recorder.reads == (RecordedRead("r1", tool, args, None),)
+    assert h.answered == [] and h.recorder.bytes_used == 0
+
+
+async def test_fields_at_their_bounds_are_kept() -> None:
+    row = {**ROW_1, "ref": "r" * 200, "checked": EMOJI * 32, "note": "n" * 5000}
+    answer = rows_answer(updated_at="u" * 64, rows=[row], total=1, title="t" * 900)
+    partner = Partner()
+    partner.queue = [lambda a: answer, lambda a: map_answer(now="n" * 64)]
+    h = Harness(partner)
+    assert (await h.read("rows", dict(ROWS))).result == answer
+    assert (await h.read("map", {})).result == map_answer(now="n" * 64)
+
+
+async def test_a_rows_read_giving_more_rows_than_its_total_stops_the_question() -> None:
+    partner = Partner()
+    partner.queue = [lambda a: rows_answer(total=1)]  # two rows
+    with pytest.raises(StreamStop) as stop:
+        await Harness(partner).read("rows", dict(ROWS))
+    assert stop.value.code == "unavailable"
+
+
+async def test_a_counted_read_may_give_more_than_its_total() -> None:
+    """§7's given sums counts[].rows, which passes total for a multi-valued column."""
+    partner = Partner()
+    partner.queue = [lambda a: counts_answer(total=1)]
+    outcome = await Harness(partner).read("rows", {**ROWS, "count_by": "status"})
+    assert outcome.result == counts_answer(total=1)
+
+
+async def test_a_station_key_is_measured_in_utf16_units() -> None:
+    h = Harness()
+    assert (await h.read("map", {"station": EMOJI * 33})).refused == "arguments"
+    assert (await h.read("rows", {"station": "station-a", "id": EMOJI * 33})).refused == "arguments"
+    assert h.steps == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {**ROWS, "limit": float("nan")},
+        {**ROWS, "where": [{"field": "n", "op": ">", "value": float("inf")}]},
+        {**ROWS, "columns": [object()]},
+    ],
+)
+async def test_arguments_json_cannot_carry_are_refused_before_any_step(
+    args: dict[str, Any],
+) -> None:
+    h = Harness()
+    outcome = await h.read("rows", args)
+    assert outcome.refused == "value" and outcome.read is None
+    assert h.steps == [] and h.partner.calls == []

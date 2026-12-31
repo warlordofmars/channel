@@ -532,3 +532,107 @@ async def test_an_answerer_that_is_a_plain_iterator_without_aclose_still_ends_cl
         return Plain()
 
     assert _events(await _collect(answerer)) == [{"v": 1, **STEP}, UNAVAILABLE, DONE]  # type: ignore[arg-type]
+
+
+# --- review 2: the answerer is closed before the closing events go out ---------------------
+
+
+def _kind(chunk: bytes) -> str:
+    return "keep-alive" if chunk == st.KEEPALIVE else json.loads(chunk[6:-2])["type"]
+
+
+async def test_at_the_deadline_the_answerer_is_closed_before_timed_out_is_sent() -> None:
+    order: list[str] = []
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield STEP
+            await asyncio.sleep(10)
+        finally:
+            order.append("answerer closed")
+        yield ANSWER  # pragma: no cover - never reached
+
+    async for chunk in st.event_stream(answerer, _ctx(), keepalive=5.0, deadline=0.2):
+        if _kind(chunk) in ("error", "done"):
+            order.append(f"{_kind(chunk)} sent")
+    assert order == ["answerer closed", "error sent", "done sent"]
+
+
+async def test_after_an_answer_the_answerer_is_closed_before_done_is_sent() -> None:
+    order: list[str] = []
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield STEP
+            yield ANSWER
+        finally:
+            order.append("answerer closed")
+
+    async for chunk in st.event_stream(answerer, _ctx()):
+        if _kind(chunk) in ("answer", "done"):
+            order.append(f"{_kind(chunk)} sent")
+    assert order == ["answer sent", "answerer closed", "done sent"]
+
+
+async def test_the_end_line_carries_the_answerers_report_and_the_outcome_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spy = MagicMock()
+    monkeypatch.setattr(st, "logger", spy)
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        try:
+            yield STEP
+            await asyncio.sleep(10)
+        finally:
+            ctx.report.update(model="made-up-model", reads=1, tokens_in=7)
+        yield ANSWER  # pragma: no cover - never reached
+
+    await _collect(answerer, deadline=0.1)
+    (line,) = [c for c in spy.info.call_args_list if "stream ended" in c.args[0]]
+    assert line.args[1:3] == ("jti-1", "timed_out")
+    assert line.args[-1] == " model=made-up-model reads=1 tokens_in=7"
+
+
+# --- review 4: lengths in UTF-16 code units, as the app's JavaScript counts them ---------
+
+EMOJI = "\U0001f600"  # one code point, two UTF-16 units
+BOLD_A = "\U0001d41a"  # a letter, one code point, two UTF-16 units
+
+
+def test_utf16_length_and_cut_never_split_a_pair() -> None:
+    assert st.utf16_len("ab" + EMOJI) == 4
+    assert st.cut_utf16("a" * 199 + EMOJI + "b", 200) == "a" * 199
+    assert st.cut_utf16(EMOJI * 250, 200) == EMOJI * 100
+    assert st.cut_utf16("short", 200) == "short"
+
+
+async def test_a_station_over_64_units_is_never_sent_even_at_33_code_points() -> None:
+    assert await _sent({**STEP, "station": EMOJI * 33}) == [UNAVAILABLE, DONE]
+    ok = {**STEP, "station": EMOJI * 32}
+    assert (await _sent(ok))[0] == {"v": 1, **ok}
+
+
+async def test_titles_are_cut_to_200_units() -> None:
+    step = {**STEP, "station": "station-a"}
+    answer = _with_source(title=EMOJI * 250)
+    events = await _sent(step, answer)
+    assert events[1]["statements"][0]["sources"][0]["title"] == EMOJI * 100  # type: ignore[index]
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
+        ctx.answered_reads.append({**LINK, "title": "a" * 199 + EMOJI})
+        raise StreamStop("not_supported", "made-up")
+
+    events = _events(await _collect(answerer))
+    assert events[-2]["read"][0]["title"] == "a" * 199  # type: ignore[index]
+
+
+async def test_statement_text_over_400_units_is_never_sent() -> None:
+    long = {"text": BOLD_A * 201, "partial": False, "sources": [SOURCE]}
+    assert (await _sent(STEP, {"type": "answer", "statements": [long]}))[-2:] == [
+        UNAVAILABLE,
+        DONE,
+    ]
+    fits = {**long, "text": BOLD_A * 200}
+    assert (await _sent(STEP, {"type": "answer", "statements": [fits]}))[1]["type"] == "answer"  # type: ignore[index]

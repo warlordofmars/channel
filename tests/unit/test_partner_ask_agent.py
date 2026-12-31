@@ -438,7 +438,9 @@ async def test_the_thirteenth_read_is_refused_and_never_streamed(ask: Any) -> No
 
 async def test_a_read_over_96_kb_is_refused_to_the_model(ask: Any) -> None:
     partner = Partner()
-    big = rows_answer(rows=[{"ref": f"station-a/table-a/{i}", "n": "x" * 1000} for i in range(20)])
+    big = rows_answer(
+        rows=[{"ref": f"station-a/table-a/{i}", "n": "x" * 1000} for i in range(20)], total=20
+    )
     partner.handlers["dataset_rows"] = lambda a: big
     run = await ask(ScriptedModel([call("rows", **ROWS) for _ in range(5)]), partner)
     assert "96 KB" in "".join(run.model.seen[-1].tool_results())
@@ -669,6 +671,14 @@ async def test_a_model_fooled_by_a_forged_earlier_turn_is_refused(ask: Any) -> N
 # --- logging ----------------------------------------------------------------------------
 
 
+def _end_line(spies: Spies) -> tuple[str, dict[str, str]]:
+    """The stream's one line for the question: the outcome sent, and its report."""
+    (line,) = [c for c in spies.mocks[1].info.call_args_list if "stream ended" in c.args[0]]
+    assert line.args[1] == "jti-q1"
+    report = dict(re.findall(r" (\w+)=(\S+)", line.args[-1]))
+    return line.args[2], report
+
+
 async def test_each_question_logs_counts_and_codes_only(ask: Any, spies: Spies) -> None:
     model = ScriptedModel(
         [call("map")],
@@ -679,22 +689,18 @@ async def test_each_question_logs_counts_and_codes_only(ask: Any, spies: Spies) 
     )
     run = await ask(model, request=HOSTILE_REQUEST, swap=HOSTILE_SWAP)
     assert run.events[-2]["type"] == "answer"  # type: ignore[index]
-    summary = [c for c in spies.mocks[0].info.call_args_list if "agent" in c.args[0]]
-    assert len(summary) == 1
-    args = summary[0].args
-    fields = dict(zip(re.findall(r"(\w+)=%", args[0]), args[2:], strict=True))
-    assert args[1] == "jti-q1"
-    assert fields == {
+    outcome, report = _end_line(spies)
+    assert outcome == "answer"
+    assert report == {
         "model": "claude-sonnet-4-6",
-        "outcome": "answer",
-        "reads": 2,
-        "read_bytes": fields["read_bytes"],
-        "tries": 1,
-        "tokens_in": 3 * 1234,
-        "tokens_out": 3 * 56,
-        "duration_ms": fields["duration_ms"],
+        "reads": "2",
+        "read_bytes": report["read_bytes"],
+        "tries": "1",
+        "tokens_in": str(3 * 1234),
+        "tokens_out": str(3 * 56),
     }
-    assert fields["read_bytes"] > 0
+    assert int(report["read_bytes"]) > 0
+    assert not spies.mocks[0].info.called  # the agent writes no line of its own
     logged = spies.text()
     for content in (
         QUESTION,
@@ -712,16 +718,124 @@ async def test_each_question_logs_counts_and_codes_only(ask: Any, spies: Spies) 
         assert content not in logged, content
 
 
-async def test_a_question_cut_short_is_logged_as_cancelled(ask: Any, spies: Spies) -> None:
+async def test_a_question_cut_short_is_logged_with_the_outcome_sent(ask: Any, spies: Spies) -> None:
     await ask(ScriptedModel([asyncio.Event()]), deadline=0.2)
-    summary = [c for c in spies.mocks[0].info.call_args_list if "agent" in c.args[0]]
-    assert summary[0].args[3] == "cancelled"
+    outcome, report = _end_line(spies)
+    assert outcome == "timed_out"
+    assert report["reads"] == "0"
 
 
 async def test_a_refused_tools_list_is_logged_with_no_tokens(ask: Any, spies: Spies) -> None:
     partner = Partner()
     partner.list_answer = refusal(503, "ask_off", False)
     await ask(ScriptedModel(), partner)
-    (summary,) = [c for c in spies.mocks[0].info.call_args_list if "agent" in c.args[0]]
-    assert summary.args[3] == "ask_off"
-    assert summary.args[7:9] == (0, 0)
+    outcome, report = _end_line(spies)
+    assert outcome == "ask_off"
+    assert (report["tokens_in"], report["tokens_out"]) == ("0", "0")
+
+
+# --- review 1: Strands' own logs never reach a handler or stderr ----------------------
+
+
+async def test_strands_logs_reach_no_handler_and_never_stderr(
+    ask: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Strands logs tool names and, at DEBUG, tool arguments. Neither may leave.
+
+    Without a handler of its own, a Strands warning falls through to Python's
+    ``lastResort`` handler and lands on stderr, which the function's log group
+    keeps. Model-chosen tool names can carry partner text a cell steered.
+    """
+    import contextlib
+    import io
+    import logging
+
+    records: list[logging.LogRecord] = []
+
+    class Collect(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    root = logging.getLogger()
+    collect = Collect(level=logging.DEBUG)
+    monkeypatch.setattr(root, "level", logging.DEBUG)
+    root.addHandler(collect)
+    stderr = io.StringIO()
+    partner = Partner()
+    partner.handlers["dataset_rows"] = lambda a: rows_answer(title="PARTNER-TITLE-MARK")
+    model = ScriptedModel(
+        [call("bad name PARTNER-ROW-MARK", a=1)],
+        [call("owner_is_PARTNER_ROW_MARK", b="ARG-MARK")],
+        [call("rows", **ROWS, text="ARG-MARK-2")],
+        ["MODEL-TEXT-MARK"],
+    )
+    try:
+        with contextlib.redirect_stderr(stderr):
+            await ask(model, partner)
+    finally:
+        root.removeHandler(collect)
+    strands = logging.getLogger("strands")
+    assert strands.propagate is False
+    assert strands.level == logging.CRITICAL
+    assert any(isinstance(h, logging.NullHandler) for h in strands.handlers)
+    seen = stderr.getvalue() + "\n".join(
+        f"{r.name} {r.getMessage()}" for r in records if r.name.startswith("strands")
+    )
+    for mark in (
+        "PARTNER-ROW-MARK",
+        "PARTNER_ROW_MARK",
+        "ARG-MARK",
+        "PARTNER-TITLE-MARK",
+        "MODEL-TEXT-MARK",
+    ):
+        assert mark not in seen, mark
+    assert not [r for r in records if r.name.startswith("strands")]
+
+
+# --- review 2: no work after the deadline, even with a slow client ----------------------------
+
+
+async def test_no_read_completes_and_no_model_call_starts_after_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marks: list[str] = []
+    partner = Partner()
+
+    async def slow(args: dict[str, Any]) -> dict[str, Any]:
+        marks.append("read started")
+        await asyncio.sleep(0.4)
+        marks.append("read done")
+        return rows_answer()
+
+    partner.handlers["dataset_rows"] = slow
+    model = ScriptedModel([call("rows", **ROWS)], [call("rows", **ROWS)], [call("rows", **ROWS)])
+    monkeypatch.setattr(ag, "_new_model", lambda name: model)
+    calls_when_sent: list[int] = []
+    async with ReadClient(MCP_URL, PASS2, transport=partner.transport()) as reads:
+        ctx = st.AskContext(request=REQUEST, jti="jti-q1", swap=SWAP, reads=reads)
+        async for chunk in st.event_stream(ag.ask_answerer, ctx, deadline=0.2):
+            if chunk != st.KEEPALIVE and json.loads(chunk[6:-2])["type"] == "error":
+                calls_when_sent.append(len(model.seen))
+                await asyncio.sleep(0.6)  # a client slow to take the closing events
+    await asyncio.sleep(0.1)
+    assert marks == ["read started"]
+    assert calls_when_sent == [1] and len(model.seen) == 1
+
+
+# --- review 3 and 4: an answer the stream can't send is logged as what was sent ----------------
+
+
+async def test_a_checked_answer_over_400_units_is_unavailable_and_logged_so(
+    ask: Any, spies: Spies
+) -> None:
+    """The check counts code points; the app counts UTF-16 units. The stream refuses it."""
+    letters = "\U0001d41a" * 25  # lower-case letters past U+FFFF: two units each
+    text = "2 reviews are open " + (letters + " ") * 8 + "x."
+    assert len(text) <= 400 < len(text) + text.count("\U0001d41a")
+    statement = {**TOTAL_STATEMENT, "text": text}
+    model = ScriptedModel(
+        [call("map")], [call("rows", **ROWS)], [call("submit_answer", statements=[statement])]
+    )
+    run = await ask(model)
+    assert run.events[-2:] == [_error("unavailable", True, [R2_LINK]), DONE]
+    assert _end_line(spies)[0] == "unavailable"

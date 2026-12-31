@@ -34,18 +34,26 @@ step's turn to go out, so no tool runs after that.
 that ends the question passes on its own code (``ask_off`` or
 ``unavailable``). Anything else is ``unavailable``.
 
-**Logging** (rule 1.6). One line per question: the pass ``jti``, the
-model, the outcome code, the read count and bytes, the tries, tokens in
-and out, and the time. Never a question, a turn, an argument, a row, a
-title, a value or the partner's wording.
+**Logging** (rule 1.6). The answerer fills :attr:`AskContext.report` with
+the model, the read count and bytes, the tries, and tokens in and out, and
+the stream logs them once per question with the outcome it actually sent.
+Never a question, a turn, an argument, a row, a title, a value or the
+partner's wording.
+
+**Strands logs nothing here.** Strands logs model-chosen tool names at
+WARNING and tool arguments at DEBUG, and with no handler of its own a
+record falls through to Python's ``lastResort`` handler and onto stderr,
+which the function's log group keeps. Importing this module gives the
+``strands`` logger a ``NullHandler``, stops it propagating and sets it to
+CRITICAL, so nothing it logs leaves the process.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
-import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
@@ -70,6 +78,17 @@ from channel.partner_ask.swap import DEFAULT_LEAD, DEFAULT_LENGTH, Profile, Proj
 from channel.partner_ask.tools import AskSession, build_ask_tools
 
 logger = get_logger(__name__)
+
+
+def _silence_strands() -> None:
+    """Keep every Strands log record inside the process (see the module docstring)."""
+    strands_logger = logging.getLogger("strands")
+    strands_logger.handlers = [logging.NullHandler()]
+    strands_logger.propagate = False
+    strands_logger.setLevel(logging.CRITICAL)
+
+
+_silence_strands()
 
 MODEL_ENV = "CHANNEL_ASK_MODEL"
 # The chat API's allowlist (``api/models.py``). CH-6 measures which to default to.
@@ -301,14 +320,12 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
 
     Raises :class:`StreamStop` instead of an answer. See the module docstring.
     """
-    started = time.monotonic()
     model_name = ask_model()
     outbox = _Outbox()
     recorder = ReadRecorder(ctx.reads, outbox.send, ctx.answered_reads)
     session = AskSession(recorder, tuple(ctx.swap.projects), ctx.request.station)
     agent: Agent | None = None
     task: asyncio.Task[None] | None = None
-    outcome = "cancelled"
     try:
         await ctx.reads.list_tools()
         agent = build_ask_agent(session, ctx.swap.profile, _new_model(model_name))
@@ -326,15 +343,7 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
             raise session.stop
         if session.passed is None:
             raise failed or StreamStop("not_supported", "no answer passed the check")
-        event = answer_event(session.passed.statements, recorder.reads)
-        outcome = "answer"
-        yield event
-    except StreamStop as stop:
-        outcome = stop.code
-        raise
-    except Exception:
-        outcome = "unavailable"
-        raise
+        yield answer_event(session.passed.statements, recorder.reads)
     finally:
         if task is not None and not task.done():
             task.cancel()
@@ -343,16 +352,12 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
         if agent is not None:
             usage = agent.event_loop_metrics.accumulated_usage
             tokens_in, tokens_out = usage["inputTokens"], usage["outputTokens"]
-        logger.info(
-            "partner ask %s: agent model=%s outcome=%s reads=%d read_bytes=%d tries=%d "
-            "tokens_in=%d tokens_out=%d duration_ms=%d",
-            ctx.jti,
-            model_name,
-            outcome,
-            len(recorder.reads),
-            recorder.bytes_used,
-            session.tries,
-            tokens_in,
-            tokens_out,
-            int((time.monotonic() - started) * 1000),
+        # Logged by the stream, with the outcome it sent (rule 1.6: counts only).
+        ctx.report.update(
+            model=model_name,
+            reads=len(recorder.reads),
+            read_bytes=recorder.bytes_used,
+            tries=session.tries,
+            tokens_in=tokens_in,
+            tokens_out=tokens_out,
         )

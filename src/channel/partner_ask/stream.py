@@ -25,6 +25,11 @@ stream enforces the order whatever the answerer does:
   partner's wording.
 - 100 seconds after the stream opens, the answerer is cancelled and the
   stream ends ``timed_out``.
+- Whatever ends it, the answerer is cancelled and closed *before* the
+  closing ``error`` and ``done`` go out (after an ``answer``, before
+  ``done``), so no read or model call outlasts the stream's last event.
+- The end of the stream is logged once, with the outcome sent and the
+  answerer's :attr:`AskContext.report`.
 
 ``error.read`` lists the ``rows`` reads that answered, in order, which
 the answerer records on :attr:`AskContext.answered_reads`.
@@ -32,18 +37,21 @@ the answerer records on :attr:`AskContext.answered_reads`.
 **The partner app's limits (#662).** The app shows anything outside them
 as "can't be reached", so each event is checked and rebuilt from exactly
 the fields §7 names before it is sent; one that can't be made valid ends
-the stream as ``unavailable``:
+the stream as ``unavailable``. Every length is counted in UTF-16 code
+units, as the app's JavaScript ``.length`` counts it (:func:`utf16_len`):
 
 - a ``step`` introduces the next read id (r1, r2 and on, so ids stay far
   under 16 characters), with a ``tool`` of ``map`` or ``rows``, and a
-  ``station`` and ``dataset`` of 1 to 64 characters (a ``map`` step's are
+  ``station`` and ``dataset`` of 1 to 64 units (a ``map`` step's are
   null, or a station key); at most :data:`MAX_STEPS` steps;
-- an ``answer`` has 1 to 8 statements of 1 to 400 characters, each with
+- an ``answer`` has 1 to 8 statements of 1 to 400 units, each with
   at least one source, no two alike. A source names a read a step
   introduced, with that step's ``tool``, ``station`` and ``dataset``. A
   ``rows`` source has every §7 field, typed as §7 says, and its title is
-  cut to :data:`MAX_TITLE_CHARS`; a ``map`` source is exactly ``read``,
-  ``tool`` and ``now``. ``given`` may exceed ``total``: §7 defines it as
+  cut to :data:`MAX_TITLE_CHARS` units, never inside a surrogate pair; a
+  ``map`` source is exactly ``read``, ``tool`` and ``now``. The #656 check
+  caps text at 400 code points, which can be more than 400 units: such an
+  answer passes the check and is refused here. ``given`` may exceed ``total``: §7 defines it as
   the sum of ``counts[].rows``, which can pass ``total`` when a counted
   column holds several values per row;
 - ``error.read`` keeps only entries for ``rows`` reads a step introduced,
@@ -112,6 +120,9 @@ class AskContext:
     reads: ReadClient
     # The ``rows`` reads that answered, as §7's ``error.read`` lists them.
     answered_reads: list[dict[str, Any]] = field(default_factory=list)
+    # Counts and codes for the question's one log line, which the stream
+    # writes with the outcome it actually sent. Never content (rule 1.6).
+    report: dict[str, int | str] = field(default_factory=dict)
 
 
 Answerer = Callable[[AskContext], AsyncIterator[dict[str, Any]]]
@@ -123,8 +134,27 @@ def frame(event: dict[str, Any]) -> bytes:
     return b"data: " + body.encode("utf-8") + b"\n\n"
 
 
+def utf16_len(text: str) -> int:
+    """``text``'s length as JavaScript's ``.length`` counts it: UTF-16 code units.
+
+    The partner app is JavaScript, so every length it limits is measured
+    this way. A code point past U+FFFF is two units (a surrogate pair).
+    """
+    return len(text) + sum(1 for ch in text if ord(ch) > 0xFFFF)
+
+
+def cut_utf16(text: str, limit: int) -> str:
+    """``text`` cut to at most ``limit`` UTF-16 units, never splitting a surrogate pair."""
+    units = 0
+    for index, ch in enumerate(text):
+        units += 2 if ord(ch) > 0xFFFF else 1
+        if units > limit:
+            return text[:index]
+    return text
+
+
 def _is_key(value: Any) -> bool:
-    return isinstance(value, str) and 1 <= len(value) <= MAX_KEY_CHARS
+    return isinstance(value, str) and 1 <= utf16_len(value) <= MAX_KEY_CHARS
 
 
 def _is_count(value: Any) -> bool:
@@ -186,7 +216,7 @@ class _Guard:
         ):
             return None
         source = {name: raw[name] for name in _ROWS_SOURCE_FIELDS}
-        source["title"] = raw["title"][:MAX_TITLE_CHARS]
+        source["title"] = cut_utf16(raw["title"], MAX_TITLE_CHARS)
         return source
 
     def _statement(self, raw: Any) -> dict[str, Any] | None:
@@ -195,7 +225,7 @@ class _Guard:
         text, partial, sources = raw.get("text"), raw.get("partial"), raw.get("sources")
         if not (
             isinstance(text, str)
-            and 1 <= len(text) <= MAX_TEXT_CHARS
+            and 1 <= utf16_len(text) <= MAX_TEXT_CHARS
             and type(partial) is bool
             and isinstance(sources, list)
             and sources
@@ -268,7 +298,7 @@ class _Guard:
                     "read": read,
                     "station": step[1],
                     "dataset": step[2],
-                    "title": entry["title"][:MAX_TITLE_CHARS],
+                    "title": cut_utf16(entry["title"], MAX_TITLE_CHARS),
                 }
             )
         return out
@@ -362,15 +392,21 @@ async def event_stream(
                 outcome = "answer"
                 break
             steps += 1
+        # Stop the answerer before anything else goes out: a client slow to
+        # take the closing events must not leave a read or a model call
+        # running past the deadline, and ``error.read`` is final from here.
+        await _close(events, pending)
+        pending = None
         if outcome != "answer":
             yield _error(outcome, ctx, guard)
         yield frame({"type": "done"})
     finally:
         await _close(events, pending)
         logger.info(
-            "partner ask %s: stream ended %s after %d steps in %d ms",
+            "partner ask %s: stream ended %s after %d steps in %d ms%s",
             ctx.jti,
             outcome,
             steps,
             int((time.monotonic() - started) * 1000),
+            "".join(f" {name}={value}" for name, value in ctx.report.items()),
         )

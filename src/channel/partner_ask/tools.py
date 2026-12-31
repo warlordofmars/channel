@@ -210,12 +210,21 @@ REFUSALS: dict[str, str] = {
         f"No read was made: this question has used all {MAX_READS} of its reads. Answer "
         "now with submit_answer from the reads you have, or stop if they can't answer it."
     ),
+    "value": (
+        "No read was made: an argument holds a value JSON can't carry, such as NaN or "
+        "Infinity. Use plain numbers, strings, true, false or null."
+    ),
     "closed": "No read was made: this question has ended.",
     "budget": (
         "Read {read} was made, but its answer is not shown: this question's reads may "
         f"hold at most {MAX_TOTAL_STRUCTURED_BYTES // 1024} KB in all, and this one would "
         "pass that. It can't be cited. If you still need it, read again more narrowly: "
         "fewer columns, a tighter where, a smaller limit, or count_by."
+    ),
+    "oversize": (
+        "Read {read} was made, but it can't be cited: a ref, a published time or an as-of "
+        "time in it is too long for an answer. Read a different table, or answer from "
+        "other reads."
     ),
     "mismatch": (
         "Read {read} came back for a different table than the one asked for, so it can't "

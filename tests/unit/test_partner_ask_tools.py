@@ -194,7 +194,9 @@ async def test_the_thirteenth_read_is_refused_in_channels_words() -> None:
 
 async def test_a_read_over_the_budget_is_refused_so_the_model_narrows_it() -> None:
     partner = Partner()
-    big = rows_answer(rows=[{"ref": f"station-a/table-a/{i}", "n": "x" * 1000} for i in range(20)])
+    big = rows_answer(
+        rows=[{"ref": f"station-a/table-a/{i}", "n": "x" * 1000} for i in range(20)], total=20
+    )
     partner.handlers["dataset_rows"] = lambda a: big
     rig = Rig(partner)
     texts = [(await rig.run("rows", **ROWS))[1] for _ in range(5)]
@@ -305,3 +307,22 @@ async def test_a_statement_may_not_cite_an_earlier_turn_or_a_read_never_made() -
     assert status == "error"
     assert text.startswith(tl.REFUSED_ONCE)
     assert rig.session.passed is None
+
+
+# --- review 3 and 6: two more refusals in Channel's wording -------------------------------
+
+
+async def test_a_read_with_a_field_too_long_to_cite_is_refused() -> None:
+    partner = Partner()
+    partner.queue = [lambda a: rows_answer(updated_at="u" * 65)]
+    rig = Rig(partner)
+    status, text = await rig.run("rows", **ROWS)
+    assert (status, text) == ("error", tl.REFUSALS["oversize"].format(read="r1"))
+    assert "u" * 65 not in text
+
+
+async def test_an_argument_json_cannot_carry_is_refused_with_no_step() -> None:
+    rig = Rig()
+    status, text = await rig.run("rows", **ROWS, limit=float("nan"))
+    assert (status, text) == ("error", tl.REFUSALS["value"])
+    assert rig.steps == [] and rig.partner.calls == []

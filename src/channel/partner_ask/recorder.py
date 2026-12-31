@@ -12,16 +12,25 @@ which serves one question:
   and at most :data:`MAX_TOTAL_STRUCTURED_BYTES` of ``structuredContent``
   shown to the model across the question. A read past that budget keeps
   its number but is refused to the model, so it narrows the next one.
-  Keys a ``step`` could not carry (§7, and the partner app's 64-character
-  limit) are refused before any step goes out.
+  Keys a ``step`` could not carry (§7, and the partner app's 64-unit
+  limit) and arguments JSON can't carry (``NaN``, ``Infinity``) are
+  refused before any step goes out.
 - **The record.** Each read keeps its arguments, as sent, and its
   ``structuredContent``, which is both what the model is shown and what
   the answer check (#656) uses. A read the model can't use (a tool error,
-  an answer over the budget, or one for another table) is recorded with no
-  result, so it can never be cited.
+  an answer over the budget, one for another table, or one holding a field
+  too long for an answer event) is recorded with no result, so it can
+  never be cited.
+- **Bounded fields.** Every partner field an answer event copies has a
+  bound, in UTF-16 units as the partner app counts them: ``updated_at``,
+  each row's ``as_of`` value and a map's ``now`` at most
+  :data:`MAX_TIME_UNITS`, each row's ``ref`` at most :data:`MAX_REF_UNITS`.
+  Titles are cut by the stream instead. A read past a bound is refused to
+  the model, so a passed answer can't be dropped for its size.
 - **Strict on form** (rule 1.4). A tool answer missing a §4.1 or §4.2
   field Channel relies on, or holding one of another type, stops the
-  question as ``unavailable``.
+  question as ``unavailable``, as does a ``rows`` read giving more rows
+  than its ``total``.
 
 :func:`answer_event` builds §7's ``answer`` from the checked statements
 and these records. Every source field is copied from the recorded read,
@@ -41,10 +50,13 @@ from typing import Any
 from channel.partner_ask.answer_check import Fact, RecordedRead, Statement
 from channel.partner_ask.errors import StreamStop
 from channel.partner_ask.read_client import MAX_READS, ReadClient, ToolError
+from channel.partner_ask.stream import utf16_len
 
 __all__ = [
     "MAX_KEY_CHARS",
     "MAX_READS",
+    "MAX_REF_UNITS",
+    "MAX_TIME_UNITS",
     "MAX_TOTAL_STRUCTURED_BYTES",
     "ReadOutcome",
     "ReadRecorder",
@@ -56,6 +68,9 @@ __all__ = [
 MAX_TOTAL_STRUCTURED_BYTES = 96 * 1024
 # The partner app's limit on a step's ``station`` and ``dataset`` (#662).
 MAX_KEY_CHARS = 64
+# Channel's bounds on partner fields an answer event copies, in UTF-16 units.
+MAX_TIME_UNITS = 64
+MAX_REF_UNITS = 200
 
 # Channel's tool names, and the partner tool each one reads through.
 PARTNER_TOOLS: Mapping[str, str] = {"map": "station_map", "rows": "dataset_rows"}
@@ -74,10 +89,12 @@ class ReadOutcome:
     of Channel's codes:
 
     - ``arguments``: a key a step can't carry; no read was made
+    - ``value``: an argument JSON can't carry; no read was made
     - ``limit``: the question's reads are used up; no read was made
     - ``closed``: the question has ended; no read was made
     - ``budget``: the read was made, but would pass the size budget
     - ``mismatch``: the read was made, but came back for another table
+    - ``oversize``: the read was made, but holds a field too long to cite
     """
 
     read: str | None
@@ -95,7 +112,20 @@ def _compact_size(value: Any) -> int:
 
 
 def _is_key(value: Any) -> bool:
-    return isinstance(value, str) and 1 <= len(value) <= MAX_KEY_CHARS
+    return isinstance(value, str) and 1 <= utf16_len(value) <= MAX_KEY_CHARS
+
+
+def _encodes(args: Mapping[str, Any]) -> bool:
+    """Whether the arguments are plain JSON: no ``NaN``, no ``Infinity``, no odd types."""
+    try:
+        json.dumps(args, allow_nan=False)
+    except (TypeError, ValueError, RecursionError):
+        return False
+    return True
+
+
+def _too_long(value: Any, limit: int) -> bool:
+    return isinstance(value, str) and utf16_len(value) > limit
 
 
 def _keys_fit(tool: str, args: Mapping[str, Any]) -> bool:
@@ -151,8 +181,23 @@ def _rows_fit(answer: Mapping[str, Any], args: Mapping[str, Any]) -> bool:
             for entry in counts
         )
     rows = answer.get("rows")
-    return isinstance(rows, list) and all(
-        isinstance(row, dict) and isinstance(row.get("ref"), str) for row in rows
+    return (
+        isinstance(rows, list)
+        and len(rows) <= answer["total"]
+        and all(isinstance(row, dict) and isinstance(row.get("ref"), str) for row in rows)
+    )
+
+
+def _oversize(tool: str, answer: Mapping[str, Any]) -> bool:
+    """Whether a field an answer event would copy is past Channel's bound."""
+    if tool == "map":
+        return _too_long(answer["now"], MAX_TIME_UNITS)
+    if _too_long(answer["updated_at"], MAX_TIME_UNITS):
+        return True
+    column = answer["as_of_column"]
+    return any(
+        _too_long(row["ref"], MAX_REF_UNITS) or _too_long(_as_of(row, column), MAX_TIME_UNITS)
+        for row in answer.get("rows", ())
     )
 
 
@@ -198,6 +243,8 @@ class ReadRecorder:
                 return ReadOutcome(read=None, refused="closed")
             if not _keys_fit(tool, args):
                 return ReadOutcome(read=None, refused="arguments")
+            if not _encodes(args):
+                return ReadOutcome(read=None, refused="value")
             if len(self._reads) >= MAX_READS:
                 return ReadOutcome(read=None, refused="limit")
             read = f"r{len(self._reads) + 1}"
@@ -220,6 +267,9 @@ class ReadRecorder:
         ):
             self._reads.append(RecordedRead(read, tool, args, None))
             return ReadOutcome(read=read, refused="mismatch")
+        if _oversize(tool, structured):
+            self._reads.append(RecordedRead(read, tool, args, None))
+            return ReadOutcome(read=read, refused="oversize")
         size = _compact_size(structured)
         if self._bytes + size > MAX_TOTAL_STRUCTURED_BYTES:
             self._reads.append(RecordedRead(read, tool, args, None))
