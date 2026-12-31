@@ -299,7 +299,10 @@ def test_eight_statements_is_the_most() -> None:
 )
 def test_statement_shape(statement: Any) -> None:
     result = check(statement, reads=[R2])
-    assert result.reasons == (Reason("shape", 1, None),)
+    text = statement.get("text") if isinstance(statement, dict) else None
+    odd = {"\n": 0x0A, "\u2028": 0x2028, "\t": 0x09, "\x00": 0x00}
+    named = tuple(code for char, code in odd.items() if isinstance(text, str) and char in text)
+    assert result.reasons == (Reason("shape", 1, None, named),)
 
 
 def test_text_of_exactly_400_characters_is_allowed() -> None:
@@ -2302,7 +2305,7 @@ def test_review_5_count_by_route_refuses_a_total_or_another_projects_count() -> 
 @pytest.mark.parametrize("char", ["\u200b", "\u202e", "\ufeff", "\ud800", "\ue000", "\u0378"])
 def test_review_6_invisible_or_unassigned_characters_are_shape(char: str) -> None:
     result = check(stmt(f"There are n{char}o open reviews.", total("r2", 2)), reads=[R2])
-    assert result.reasons == (Reason("shape", 1, None),)
+    assert result.reasons == (Reason("shape", 1, None, (ord(char),)),)
 
 
 @pytest.mark.parametrize(
@@ -2606,7 +2609,7 @@ def test_round3_plain_true_statements_pass() -> None:
 )
 def test_round3_a1_characters_outside_the_allowlist_are_shape(char: str) -> None:
     result = check(stmt(f"There are n{char}o open reviews.", STATUS1), reads=[R2])
-    assert result.reasons == (Reason("shape", 1, None),)
+    assert result.reasons == (Reason("shape", 1, None, (ord(char),)),)
 
 
 @pytest.mark.parametrize(
@@ -2615,7 +2618,7 @@ def test_round3_a1_characters_outside_the_allowlist_are_shape(char: str) -> None
 def test_round3_a1_a_combining_mark_outside_a_word_is_shape(text: str) -> None:
     read = rows_read("r2", [row(1, owner="Zo\u00eb")])
     result = check(stmt(text, cell("r2", 1, "owner", "Zo\u00eb")), reads=[read])
-    assert result.reasons == (Reason("shape", 1, None),)
+    assert result.reasons == (Reason("shape", 1, None, (0x0301,)),)
 
 
 @pytest.mark.parametrize(
@@ -3552,3 +3555,735 @@ def test_written_dates_stay_linear_on_pathological_input() -> None:
         list(ac._WRITTEN_DATE.finditer(text))
         ac._weekday_pairs(text, listed)
         assert time.perf_counter() - start < 2.0, name
+
+
+# --- live run 3: units, filter values, the degree sign and abbreviations -------------
+#
+# A live round refused right answers twice over: a degree sign, a unit that
+# is the cited read's own column name, a number restating the read's own
+# filter, a common abbreviation, and an answer that began "No,". The data
+# here is made up: a table of days with the energy each used, and rooms with
+# a reading.
+
+DAYS = {"one": "day", "many": "days"}
+ROOMS = {"one": "room", "many": "rooms"}
+ORDERS = {"one": "order", "many": "orders"}
+
+
+def _rows_args(**more: Any) -> dict[str, Any]:
+    return {"station": "station-a", "id": "table-a", **more}
+
+
+def _room_read(column: str = "reading", **extra: Any) -> RecordedRead:
+    return rows_read("r2", [row(1, room="Back room", **{column: 58.9})], row_is=ROOMS, **extra)
+
+
+def _room_facts(column: str = "reading") -> tuple[dict[str, Any], ...]:
+    return (cell("r2", 1, "room", "Back room"), cell("r2", 1, column, 58.9))
+
+
+# A: the degree sign
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Back room reads 58.9°F.",
+        "The Back room reads 58.9°C.",
+        "The Back room reads 58.9 °F.",
+        "The Back room reads 58.9° F.",
+        "The Back room reads 58.9°.",
+    ],
+)
+def test_live3_the_degree_sign_and_its_unit_pass(text: str) -> None:
+    assert_ok(check(stmt(text, *_room_facts()), reads=[_room_read()]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Back room reads 58.9 F.",  # no degree sign: F is a name
+        "The Back room reads 58.9°Q.",  # only C and F are units
+        "The Back room reads 58.9°  F.",  # one space at most
+        "The Back room reads 58.9°FX.",  # the whole word, not its first letter
+    ],
+)
+def test_live3_only_c_or_f_right_after_the_degree_sign_is_a_unit(text: str) -> None:
+    assert_only(check(stmt(text, *_room_facts()), reads=[_room_read()]), "unlisted_name")
+
+
+def test_live3_the_degree_sign_does_not_list_its_number() -> None:
+    result = check(stmt("The Back room reads 60°F.", *_room_facts()), reads=[_room_read()])
+    assert_only(result, "unlisted_number")
+
+
+@pytest.mark.parametrize(
+    ("char", "point"),
+    [("\u2103", "U+2103"), ("\U0001f525", "U+1F525"), ("\u00ae", "U+00AE"), ("\ud800", "U+D800")],
+)
+def test_live3_shape_names_a_character_outside_the_allowlist(char: str, point: str) -> None:
+    result = check(stmt(f"The Back room reads 58.9{char}.", *_room_facts()), reads=[_room_read()])
+    assert result.reasons == (Reason("shape", 1, None, (ord(char),)),)
+    message = result.reasons[0].message
+    assert message.startswith("Statement 1 is not in the required shape: it holds a character ")
+    assert "a character outside what an answer may hold" in message
+    assert point in message
+    assert char not in message
+    assert "degree sign" in message  # the rules that follow say what is allowed
+
+
+def test_live3_shape_names_each_odd_character_once_and_at_most_four() -> None:
+    text = "Odd \u2103 \u2103 \u00ae marks."
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert result.reasons == (Reason("shape", 1, None, (0x2103, 0xAE)),)
+    assert "(U+2103, U+00AE)" in result.reasons[0].message
+    many = "".join(chr(code) for code in range(0x2190, 0x2199))  # nine arrows
+    result = check(stmt(f"Odd {many}.", STATUS1), reads=[R2])
+    assert result.reasons == (Reason("shape", 1, None, (0x2190, 0x2191, 0x2192, 0x2193, 0x2194)),)
+    message = result.reasons[0].message
+    assert "(U+2190, U+2191, U+2192, U+2193 and others)" in message
+    assert "U+2194" not in message
+
+
+def test_live3_a_shape_fault_with_no_odd_character_keeps_the_plain_sentence() -> None:
+    result = check({"text": "x" * 401, "project": None, "facts": [STATUS1]}, reads=[R2])
+    assert result.reasons == (Reason("shape", 1, None),)
+    assert result.reasons[0].message.startswith("Statement 1 is not in the required shape. Send")
+    assert "outside what an answer may hold" not in result.reasons[0].message
+
+
+def test_live3_an_odd_character_is_named_whatever_else_is_wrong() -> None:
+    result = check({"text": "\u2103" * 401, "project": 3, "facts": []}, reads=[R2])
+    assert result.reasons == (Reason("shape", 1, None, (0x2103,)),)
+
+
+# B: a cited read's column names are listed words for the name rule
+
+KWH_DAY = row(1, day="Sun 2026-12-20", kwh=31.7)
+KWH_FACTS = (cell("r2", 1, "day", "Sun 2026-12-20"), cell("r2", 1, "kwh", 31.7))
+
+
+def _kwh_read(rows: Any = (KWH_DAY,), **extra: Any) -> RecordedRead:
+    args = extra.pop("args", _rows_args(sort=["-kwh"]))
+    return rows_read("r2", rows, row_is=DAYS, args=args, **extra)
+
+
+def test_live3_a_unit_that_is_the_cited_reads_column_passes() -> None:
+    text = "Sun 2026-12-20 used the most electricity at 31.7 kWh."
+    assert_ok(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]))
+    # a total from the read lists its columns too
+    read = _kwh_read(args=_rows_args(), total=12)
+    assert_ok(check(stmt("12 days have a reading in kWh.", total("r2", 12)), reads=[read]))
+
+
+@pytest.mark.parametrize(
+    ("column", "text"),
+    [
+        ("power_kwh", "It used 31.7 kWh of Power."),
+        ("power-kwh", "It used 31.7 kWh of Power."),
+        ("powerKwh", "It used 31.7 kWh of Power."),
+        ("PowerKWh", "It used 31.7 kWh of Power."),
+        ("energyMWh", "It used 31.7 MWh of Energy."),
+        ("kWh", "It used 31.7 kWh, in Wh units."),
+        ("HTTPCalls", "It made 31.7 HTTP Calls."),
+        ("co2Kg", "It gave off 31.7 Kg."),
+    ],
+)
+def test_live3_column_names_split_on_marks_and_camel_case(column: str, text: str) -> None:
+    read = rows_read("r2", [row(1, **{column: 31.7})], row_is=DAYS)
+    assert_ok(check(stmt(text, cell("r2", 1, column, 31.7)), reads=[read]))
+
+
+def test_live3_a_dotted_column_lists_each_part() -> None:
+    read = rows_read("r2", [row(1, power={"kwh": 31.7})], row_is=DAYS)
+    fact = cell("r2", 1, "power.kwh", 31.7)
+    assert_ok(check(stmt("It used 31.7 kWh of Power.", fact), reads=[read]))
+
+
+def test_live3_an_unrelated_capitalised_name_still_fails() -> None:
+    text = "The most electricity, 31.7 kWh, was used by Zorblax."
+    assert_only(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]), "unlisted_name")
+
+
+def test_live3_a_column_of_a_read_the_statement_does_not_cite_is_not_listed() -> None:
+    cited = rows_read("r2", [row(1, day="Sun 2026-12-20", used=31.7)], row_is=DAYS)
+    other = rows_read("r3", [row(1, kwh=31.7)], row_is=DAYS)
+    facts = (cell("r2", 1, "day", "Sun 2026-12-20"), cell("r2", 1, "used", 31.7))
+    result = check(stmt("Sun 2026-12-20 used 31.7 kWh.", *facts), reads=[cited, other])
+    assert_only(result, "unlisted_name")
+
+
+OVER_20 = _rows_args(where=[{"field": "kwh", "op": ">", "value": 20}])
+USED = cell("r2", 1, "used", 31.7)
+
+
+def _used_read(rows: Any = None, **extra: Any) -> RecordedRead:
+    """A read whose rows hold ``used``, and no ``kwh`` anywhere."""
+    return rows_read("r2", [row(1, used=31.7)] if rows is None else rows, row_is=DAYS, **extra)
+
+
+def test_live3_the_answers_own_columns_and_as_of_column_are_listed() -> None:
+    as_of = _used_read(as_of_column="Checked")
+    assert_ok(check(stmt("It used 31.7, as Checked.", USED), reads=[as_of]))
+    listed = _used_read(columns=["kwh", 3])
+    assert_ok(check(stmt("It used 31.7 kWh.", USED), reads=[listed]))
+
+
+def test_live3_an_argument_column_counts_when_a_returned_row_holds_it() -> None:
+    rows = [row(1, used=31.7, data={"kwh": 2})]
+    held = _used_read(rows, args=_rows_args(columns=["used", "data.kwh"]))
+    assert_ok(check(stmt("It used 31.7 kWh.", USED), reads=[held]))
+    # without the argument, only the rows' own keys (used, data) are listed
+    assert_only(check(stmt("It used 31.7 kWh.", USED), reads=[_used_read(rows)]), "unlisted_name")
+
+
+def test_live3_security_an_invented_column_asked_for_is_not_listed() -> None:
+    """Finding 2: an argument alone never lists a word. A column the model
+    asks for counts only when the read shows the partner holds it."""
+    text = "It was Zorblax that used 31.7."
+    # a read with rows that don't hold it, and one where the partner says it is blank
+    for extra in ({}, {"blank_columns": ["Zorblax"]}):
+        read = _used_read(args=_rows_args(columns=["used", "Zorblax"]), **extra)
+        assert_only(check(stmt(text, USED), reads=[read]), "unlisted_name")
+    # a read with no rows: asked-for columns never get the no-rows exception
+    empty = rows_read("r2", [], row_is=DAYS, args={**OVER_20, "columns": ["Zorblax"]}, total=0)
+    result = check(stmt("No day is logged in kWh for Zorblax.", total("r2", 0)), reads=[empty])
+    assert_only(result, "unlisted_name")
+    # a count_by read, asked for a column, or counted by one the partner calls empty
+    for args, extra in (
+        (_rows_args(count_by="status", columns=["Zorblax"]), {}),
+        (_rows_args(count_by="Zorblax"), {"empty_columns": ["Zorblax"]}),
+    ):
+        counted = rows_read(
+            "r2",
+            [],
+            args=args,
+            row_is=DAYS,
+            counts=[{"value": None, "rows": 2}],
+            total=2,
+            **extra,
+        )
+        result = check(
+            stmt("Two days are counted by Zorblax.", count("r2", None, 2)), reads=[counted]
+        )
+        assert_only(result, "unlisted_name")
+
+
+def test_live3_a_cited_nested_column_is_listed() -> None:
+    read = rows_read("r2", [row(1, data={"temp_f": 58.9})], row_is=ROOMS)
+    fact = cell("r2", 1, "data.temp_f", 58.9)
+    assert_ok(check(stmt("It reads 58.9 F.", fact), reads=[read]))
+
+
+def test_live3_a_filtered_column_of_a_read_with_no_rows_is_listed() -> None:
+    """The no-rows exception: the read searched rows and does not call the
+    column empty, and §4.2 has it call every filtered, sorted or counted
+    column empty that no row holds anything in."""
+    read = rows_read("r2", [], row_is=DAYS, args=OVER_20, total=0)
+    assert_ok(check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read]))
+    sorted_too = rows_read(
+        "r2", [], row_is=DAYS, args={**OVER_20, "sort": ["-powerKwh", 3]}, total=0
+    )
+    text = "No day is logged in kWh of Power."
+    assert_ok(check(stmt(text, total("r2", 0)), reads=[sorted_too]))
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"empty_columns": ["kwh"]}, ["unlisted_name", "none_unsupported"]),
+        ({"blank_columns": ["kwh"]}, ["unlisted_name"]),
+        ({"searched": 0}, ["unlisted_name"]),
+        ({"searched": "many"}, ["unlisted_name"]),
+    ],
+)
+def test_live3_a_filtered_column_the_read_calls_empty_is_not_listed(
+    extra: dict[str, Any], expected: list[str]
+) -> None:
+    read = rows_read("r2", [], row_is=DAYS, args=OVER_20, total=0, **extra)
+    result = check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read])
+    assert codes(result) == expected
+
+
+def test_live3_a_counted_column_of_a_count_by_read_is_listed() -> None:
+    read = rows_read(
+        "r2",
+        [],
+        args=_rows_args(count_by="kwh"),
+        row_is=DAYS,
+        counts=[{"value": 31.7, "rows": 2}],
+        total=2,
+    )
+    read.result.pop("rows")  # type: ignore[union-attr]
+    result = check(stmt("Two days used 31.7 kWh.", count("r2", 31.7, 2)), reads=[read])
+    assert_ok(result)
+
+
+@pytest.mark.parametrize("arg", ["where", "sort"])
+def test_live3_a_field_rows_do_not_hold_is_not_listed(arg: str) -> None:
+    """A read that gave rows shows its columns: a field no row holds is not one."""
+    args = {"where": OVER_20, "sort": _rows_args(sort=["-kwh"])}[arg]
+    result = check(stmt("It used 31.7 kWh.", USED), reads=[_used_read(args=args)])
+    assert_only(result, "unlisted_name")
+
+
+def test_live3_a_field_of_a_read_the_statement_does_not_cite_is_not_listed() -> None:
+    other = rows_read("r3", [], row_is=DAYS, args=OVER_20, total=0)
+    result = check(stmt("It used 31.7 kWh.", USED), reads=[_used_read(), other])
+    assert_only(result, "unlisted_name")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        _rows_args(where=[{"field": "used", "op": ">", "value": 20}], sort="kwh"),
+        _rows_args(where=[{"field": "used", "op": ">", "value": 20}], count_by=["kwh"]),
+        _rows_args(where=[{"field": "used", "op": ">", "value": 20}, "odd", {"op": "="}]),
+    ],
+)
+def test_live3_odd_fields_list_nothing(args: dict[str, Any]) -> None:
+    read = rows_read("r2", [], row_is=DAYS, args=args, total=0)
+    result = check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read])
+    assert_only(result, "unlisted_name")
+
+
+def test_live3_a_filtered_column_lists_a_name_never_a_month() -> None:
+    args = _rows_args(where=[{"field": "december_total", "op": ">", "value": 20}])
+    read = rows_read("r2", [], row_is=DAYS, args=args, total=0)
+    result = check(stmt("No day is logged in December.", total("r2", 0)), reads=[read])
+    assert_only(result, "unlisted_date")
+
+
+@pytest.mark.parametrize(
+    ("column", "text", "code"),
+    [
+        ("december_total", "It used 31.7 in December.", "unlisted_date"),
+        ("sunday_total", "It used 31.7 on Sunday.", "unlisted_name"),
+        ("half_day", "It used 31.7 in half the rooms.", "unlisted_number"),
+        ("thousands_used", "It used 31.7 thousands.", "unlisted_number"),
+        ("v2_total", "It used 31.7 on v2.", "unlisted_number"),
+    ],
+)
+def test_live3_a_column_name_lists_a_name_never_a_date_or_an_amount(
+    column: str, text: str, code: str
+) -> None:
+    read = rows_read("r2", [row(1, **{column: 31.7})], row_is=DAYS)
+    assert_only(check(stmt(text, cell("r2", 1, column, 31.7)), reads=[read]), code)
+
+
+def test_live3_odd_rows_and_column_lists_add_no_words() -> None:
+    read = _used_read(
+        args=_rows_args(columns="kwh"), as_of_column=7, columns="kwh", blank_columns="x"
+    )
+    assert read.result is not None
+    read.result["rows"].extend(["odd", {3: "x"}])  # type: ignore[attr-defined]
+    assert_only(check(stmt("It used 31.7 kWh.", USED), reads=[read]), "unlisted_name")
+    unusable = rows_read("r2", "odd", row_is=DAYS)
+    result = check(stmt("2 days used kWh.", total("r2", 2)), reads=[unusable])
+    assert codes(result) == ["fact_mismatch", "unlisted_name"]
+
+
+# C, dropped: no filter value of any kind is ever listed. A statement that
+# restates a filter value or a threshold is refused; the number must come
+# from a value the statement cites. These forms passed at one time or another.
+
+
+def _threshold(op: str, value: Any = 20) -> RecordedRead:
+    args = _rows_args(where=[{"field": "kwh", "op": op, "value": value}])
+    return rows_read("r2", [KWH_DAY], row_is=DAYS, args=args, total=225, complete=False)
+
+
+@pytest.mark.parametrize(
+    ("op", "value", "text", "code"),
+    [
+        (">", 20, "225 days used more than 20 kWh.", "unlisted_number"),
+        (">", 20, "225 days used more than twenty kWh.", "unlisted_number"),
+        (">", 20, "225 days used over 20 kWh.", "unlisted_number"),
+        (">=", 20, "225 days used at least 20 kWh.", "unlisted_number"),
+        ("<", 20, "225 days used under 20 kWh.", "unlisted_number"),
+        ("<=", 20, "225 days used at most 20 kWh.", "unlisted_number"),
+        # the fifth review's forms: another column's unit, and non-cardinals
+        (">", 20, "225 days ran more than 20 hours.", "unlisted_number"),
+        (">", 20, "225 days used more than 20% of it.", "unlisted_number"),
+        (">", 2, "225 days used more than twice as much.", "unlisted_number"),
+        (">", 3, "225 days came over third.", "unlisted_number"),
+        # a text or date threshold
+        ("<", "2027-01-11", "225 days are due before 2027-01-11.", "unlisted_date"),
+    ],
+)
+def test_round6_no_threshold_is_ever_listed(op: str, value: Any, text: str, code: str) -> None:
+    result = check(stmt(text, total("r2", 225)), reads=[_threshold(op, value)])
+    assert code in codes(result)
+    # said from a cited value instead, the number passes
+    if op in (">", ">=", "<", "<=") and value == 20:
+        assert_ok(
+            check(stmt("It used 31.7 kWh.", cell("r2", 1, "kwh", 31.7)), reads=[_threshold(op)])
+        )
+
+
+ZED_ROWS = (
+    row(1, owner="Zed Quill", kwh=20, note="nightly build 7 failed", end="9:30 PM"),
+    row(2, kwh=25.5, tag="(Ready,  for QA)", due="2027-01-11", score="7 of 9"),
+)
+
+
+def _filtered(*where: Any, rows: Any = ZED_ROWS, total_rows: int = 2, **extra: Any) -> RecordedRead:
+    args = _rows_args(where=list(where))
+    return rows_read("r2", rows, row_is=DAYS, args=args, total=total_rows, **extra)
+
+
+@pytest.mark.parametrize(
+    ("where", "text", "code"),
+    [
+        # values a returned row holds, which 369720f listed
+        (
+            {"field": "owner", "op": "=", "value": "Zed Quill"},
+            "2 days are owned by Zed Quill.",
+            "unlisted_name",
+        ),
+        (
+            {"field": "owner", "op": "=", "value": "Zed Quill"},
+            '2 days are owned by "Zed Quill".',
+            "unlisted_quote",
+        ),
+        (
+            {"field": "note", "op": "contains", "value": "build 7"},
+            "2 days are on build 7.",
+            "unlisted_number",
+        ),
+        (
+            {"field": "end", "op": "=", "value": "9:30 PM"},
+            "2 days end at 9:30 pm.",
+            "unlisted_date",
+        ),
+        (
+            {"field": "tag", "op": "=", "value": "(Ready, for QA)"},
+            "2 days are tagged Ready, for QA.",
+            "unlisted_name",
+        ),
+        (
+            {"field": "kwh", "op": "in", "value": [20, 25.5]},
+            "2 days used 20 or 25.5 kWh.",
+            "unlisted_number",
+        ),
+        ({"field": "kwh", "op": "=", "value": 25.5}, "2 days used 25.5 kWh.", "unlisted_number"),
+        ({"field": "note", "op": "contains", "value": 7}, "2 days mention 7.", "unlisted_number"),
+        # values no row holds, and != values
+        (
+            {"field": "owner", "op": "=", "value": "Ann Vale"},
+            "2 days are Ann Vale's.",
+            "unlisted_name",
+        ),
+        ({"field": "kwh", "op": "=", "value": 30}, "2 days used 30 kWh.", "unlisted_number"),
+        (
+            {"field": "owner", "op": "!=", "value": "Ann Vale"},
+            "2 days are not Ann Vale's.",
+            "unlisted_name",
+        ),
+        (
+            {"field": "kwh", "op": "!=", "value": 20},
+            "2 days did not use 20 kWh.",
+            "unlisted_number",
+        ),
+    ],
+)
+def test_round4_no_equality_or_inequality_filter_value_is_listed(
+    where: dict[str, Any], text: str, code: str
+) -> None:
+    """The narrowed rule: an =, in, contains or != value is never listed, held
+    by a returned row or not. Only a worded numeric threshold may be."""
+    assert_only(check(stmt(text, total("r2", 2)), reads=[_filtered(where)]), code)
+
+
+def test_round4_a_counts_value_is_not_listed_either() -> None:
+    read = rows_read(
+        "r2",
+        [],
+        row_is=DAYS,
+        args=_rows_args(
+            where=[{"field": "owner", "op": "=", "value": "Zed Quill"}], count_by="owner"
+        ),
+        counts=[{"value": "Zed Quill", "rows": 2}],
+        total=2,
+    )
+    assert_only(
+        check(stmt("2 days are Zed Quill's.", total("r2", 2)), reads=[read]), "unlisted_name"
+    )
+
+
+def _zed_none() -> RecordedRead:
+    where = (
+        {"field": "owner", "op": "=", "value": "Zed Quill"},
+        {"field": "score", "op": "in", "value": [7]},
+        {"field": "due", "op": "=", "value": "2027-01-11"},
+        {"field": "kwh", "op": ">", "value": 20},
+    )
+    return _filtered(*where, rows=[], total_rows=0)
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        # right answers refused by design (module docstring, known refusals)
+        ("There are no days for Zed Quill.", "unlisted_name"),
+        ('There are no days for "Zed Quill".', "unlisted_quote"),
+        ("No day has a score of 7.", "unlisted_number"),
+        ("No day used more than 20 kWh.", "unlisted_number"),
+        # and what 65ab9b2 already refused
+        ("There are no days for Zed Quill, and Zed Quill shipped a crate.", "unlisted_name"),
+        ("No day is due 2027-01-11.", "unlisted_date"),
+    ],
+)
+def test_round4_a_read_with_a_total_of_0_lists_no_filter_value(text: str, code: str) -> None:
+    assert_only(check(stmt(text, total("r2", 0)), reads=[_zed_none()]), code)
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("2 days are owned by Zed.", "unlisted_name"),
+        ("2 days are owned by Zed. Quill is out.", "unlisted_name"),
+        ('2 days are owned by "Zed".', "unlisted_quote"),
+        ("2 days are on 7.", "unlisted_number"),
+        ("2 days are due January 11.", "unlisted_date"),
+    ],
+)
+def test_live3_a_word_of_a_text_filter_value_alone_is_not_listed(text: str, code: str) -> None:
+    read = _filtered(
+        {"field": "owner", "op": "=", "value": "Zed Quill"},
+        {"field": "note", "op": "contains", "value": "build 7"},
+        {"field": "due", "op": "=", "value": "2027-01-11"},
+    )
+    assert_only(check(stmt(text, total("r2", 2)), reads=[read]), code)
+
+
+@pytest.mark.parametrize("value", ["2", 2])
+def test_live3_a_filter_value_that_is_the_count_still_gives_the_count(value: Any) -> None:
+    """A restated "2" can't be told apart from the count 2, so it is a place too."""
+    read = _filtered({"field": "tag", "op": "=", "value": value}, rows=[row(1, tag=value)])
+    assert_only(check(stmt("2 days are tagged 2.", total("r2", 2)), reads=[read]), "count_noun")
+    assert_ok(check(stmt("2 days have that tag.", total("r2", 2)), reads=[read]))
+
+
+def test_round4_a_time_is_listed_only_by_a_cited_value() -> None:
+    """A time filter value is never listed, so am and pm can't slip past it."""
+    nine_thirty = _filtered(
+        {"field": "end", "op": "=", "value": "9:30"},
+        rows=[row(1, end="9:30"), row(2, end="9:30 AM")],
+    )
+    for text in ("2 days end at 9:30.", "2 days end at 9:30 PM.", "2 days end at 9:30 p.m."):
+        assert_only(check(stmt(text, total("r2", 2)), reads=[nine_thirty]), "unlisted_date")
+    am = cell("r2", 2, "end", "9:30 AM")
+    result = check(stmt("2 days end at 9:30 PM.", total("r2", 2), am), reads=[nine_thirty])
+    assert_only(result, "unlisted_date")
+    assert_ok(check(stmt("2 days end at 9:30 AM.", total("r2", 2), am), reads=[nine_thirty]))
+
+
+# D: a tiny list of abbreviations that are never names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is already on its way, with an ETA of Fri 2027-01-01.",
+        "Its ID is on the way, and it is OK.",
+        "The ETA's date is Fri 2027-01-01.",
+    ],
+)
+def test_live3_listed_abbreviations_pass(text: str) -> None:
+    read = rows_read("r2", [row(1, arrives="Fri 2027-01-01")], row_is=ORDERS)
+    assert_ok(check(stmt(text, cell("r2", 1, "arrives", "Fri 2027-01-01")), reads=[read]))
+
+
+def test_round5_5_am_and_pm_are_names_again_unless_part_of_a_time() -> None:
+    """Finding 4.5: AM and PM left the abbreviation list. A time carries its
+    own am or pm through the time rule; a lone one is a name."""
+    read = rows_read("r2", [row(1, ends="9:30 AM")], row_is=ORDERS)
+    am = cell("r2", 1, "ends", "9:30 AM")
+    assert_only(check(stmt("It ends at 9:30 PM.", am), reads=[read]), "unlisted_date")
+    assert_ok(check(stmt("It ends at 9:30 AM.", am), reads=[read]))
+    assert_only(check(stmt("It ends in the PM.", am), reads=[read]), "unlisted_name")
+    # a lone AM is listed only by a cited value that holds it, as the 9:30 AM does
+    assert_ok(check(stmt("It ends in the AM.", am), reads=[read]))
+    bare = rows_read("r2", [row(1, ends="9:30")], row_is=ORDERS)
+    result = check(stmt("It ends in the AM.", cell("r2", 1, "ends", "9:30")), reads=[bare])
+    assert_only(result, "unlisted_name")
+
+
+@pytest.mark.parametrize("word", ["ZQX", "Eta", "Ok", "IDS", "ETAS", "AM", "PM"])
+def test_live3_other_capitals_are_still_names(word: str) -> None:
+    read = rows_read("r2", [row(1, arrives="Fri 2027-01-01")], row_is=ORDERS)
+    text = f"It has an {word} of Fri 2027-01-01."
+    fact = cell("r2", 1, "arrives", "Fri 2027-01-01")
+    assert_only(check(stmt(text, fact), reads=[read]), "unlisted_name")
+
+
+@pytest.mark.parametrize(
+    ("value", "text", "ok"),
+    [
+        ("Fri 2027-01-01T14:30:00Z", "It arrives at 14:30 UTC.", True),
+        ("Fri 2027-01-01T14:30:00+00:00", "It arrives at 14:30 GMT.", True),
+        ("Fri 2027-01-01T14:30:00-00:00", "It arrives at 14:30 utc.", True),
+        ("Fri 2027-01-01T09:30:00-05:00", "It arrives at 09:30 UTC.", False),
+        ("Fri 2027-01-01T09:30:00-05:00", "Times are in GMT.", False),
+        ("Fri 2027-01-01", "It arrives Fri 2027-01-01, UTC.", False),
+        ("Fri 2027-01-01 at 09:30 UTC", "It arrives at 09:30 UTC.", True),
+    ],
+)
+def test_live3_utc_and_gmt_need_a_listed_time_at_offset_zero(
+    value: str, text: str, ok: bool
+) -> None:
+    read = rows_read("r2", [row(1, arrives=value)], row_is=ORDERS)
+    result = check(stmt(text, cell("r2", 1, "arrives", value)), reads=[read])
+    if ok:
+        assert_ok(result)
+    else:
+        assert_only(result, "unlisted_date")
+
+
+@pytest.mark.parametrize("word", ["UTC's", "GMT's", "UTC\u2019s", "GMT\u2019s"])
+def test_round6_2_a_possessive_zone_word_is_still_a_zone(word: str) -> None:
+    """A possessive is stripped before the time-zone check, so "UTC's" needs a
+    listed time at offset zero just as "UTC" does."""
+    home = "Fri 2027-01-01T09:30:00-05:00"
+    read = rows_read("r2", [row(1, arrives=home)], row_is=ORDERS)
+    text = f"It arrives at 09:30 on the {word} clock."
+    assert_only(check(stmt(text, cell("r2", 1, "arrives", home)), reads=[read]), "unlisted_date")
+    zero = "Fri 2027-01-01T14:30:00Z"
+    read = rows_read("r2", [row(1, arrives=zero)], row_is=ORDERS)
+    text = f"It arrives at 14:30 on the {word} clock."
+    assert_ok(check(stmt(text, cell("r2", 1, "arrives", zero)), reads=[read]))
+
+
+# E: "No," that answers the question is not a count of 0
+
+LATE = _rows_args(where=[{"field": "status", "op": "=", "value": "late"}])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No, there are no orders past their due date that have not yet arrived.",
+        "No. There are no late orders.",
+        "No - there are no late orders.",
+        "No \u2014 there are no late orders.",
+        "No; zero orders are late.",
+        "It is so. No, there are no late orders.",
+    ],
+)
+def test_live3_an_answering_no_is_not_a_count(text: str) -> None:
+    read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
+    assert_ok(check(stmt(text, total("r2", 0)), reads=[read]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No.",  # the count is never named
+        "No, 0 problems are late.",
+        "No problems, no orders are late.",  # "no" before a word is a count
+        "There are no orders, no.",  # not at the start of a sentence
+    ],
+)
+def test_live3_a_zero_count_still_names_its_rows(text: str) -> None:
+    read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
+    assert_only(check(stmt(text, total("r2", 0)), reads=[read]), "count_noun")
+
+
+@pytest.mark.parametrize(
+    ("text", "ok"),
+    [
+        ("No. There are no late orders.", True),
+        ("It is so. No. There are no late orders.", True),
+        ("There are no late orders, see No. Zorblax.", False),
+        ("No, there are no late orders; ask No. Zorblax.", False),
+    ],
+)
+def test_live3_an_answering_no_ends_its_sentence(text: str, ok: bool) -> None:
+    """After "No." that answers, the next word starts a sentence; after the
+    abbreviation ("No. 4") it does not."""
+    read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
+    result = check(stmt(text, total("r2", 0)), reads=[read])
+    if ok:
+        assert_ok(result)
+    else:
+        assert "unlisted_name" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "No-shows aside, there are no late orders.",
+        "No-crate: there are no late orders.",
+        "No-shows were 3, and there are no late orders.",
+        "No -there are no late orders.",
+    ],
+)
+def test_round6_3_a_hyphen_joined_no_is_not_an_answer(text: str) -> None:
+    """A dash is the answer's mark only when whitespace sets it off on both
+    sides ("No - there", "No \u2014 there"), so "No-shows" is a count place."""
+    read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
+    assert "count_noun" in codes(check(stmt(text, total("r2", 0)), reads=[read]))
+
+
+def test_live3_an_answering_no_is_still_a_claim_of_none() -> None:
+    unfiltered = rows_read("r2", [], row_is=ORDERS, total=0)
+    result = check(stmt("No, there are no late orders.", total("r2", 0)), reads=[unfiltered])
+    assert_only(result, "none_unsupported")
+
+
+def test_live3_the_count_sentence_says_no_zero_and_none_give_a_count_of_0() -> None:
+    message = Reason("count_noun", 1, 1).message
+    assert "for 0, the words no, zero and none too" in message
+
+
+# slow input
+
+
+def test_live3_new_scans_stay_linear_on_pathological_input() -> None:
+    """Cost guard on the column words, like the pairing's: twelve reads, each
+    with ten filters on long camel-case fields, a long camel-case column asked
+    for and held (as much as a 64 KB read request holds), cited by eight
+    statements. Each read's column words are worked out once per check, so
+    this takes well under a second. The bound is loose so a slow machine
+    cannot flake it.
+    """
+    import json
+    import time
+
+    from channel.partner_ask.read_client import MAX_REQUEST_BYTES
+
+    long_name = "aB" * 1_000
+
+    def where(n: int) -> list[dict[str, Any]]:
+        field = f"{long_name}x{n}y"
+        return [{"field": f"{field}{i}", "op": "in", "value": list(range(50))} for i in range(10)]
+
+    reads = [
+        rows_read(
+            f"r{n}",
+            [],
+            args=_rows_args(where=where(n), sort=[f"-{long_name}"], columns=[long_name]),
+            total=0,
+        )
+        for n in range(2, 14)
+    ]
+    assert all(len(json.dumps(read.args)) < MAX_REQUEST_BYTES for read in reads)
+    facts = [total(f"r{n}", 0) for n in range(2, 14)]
+    text = ("No day is logged in AbAb. " * 20)[:400]
+    statements = [stmt(text, *facts)] * 8
+    start = time.perf_counter()
+    check(*statements, reads=reads)
+    assert time.perf_counter() - start < 2.0
+    start = time.perf_counter()
+    ac._camel_parts("aB" * 100_000)
+    assert time.perf_counter() - start < 2.0
+    deep: dict[str, Any] = {}
+    node = deep
+    for _ in range(3_000):  # nested columns: every path is kept, each built once
+        node["data"] = node = {}
+    start = time.perf_counter()
+    assert "data.data.data" in ac._paths([deep])
+    wide = ac._paths([{f"k{n}": n} for n in range(30_000)])
+    assert time.perf_counter() - start < 2.0
+    assert "k29999" in wide and "k0" not in wide  # the walk stops at MAX_WALK_NODES

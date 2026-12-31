@@ -324,6 +324,19 @@ async def test_a_first_refusal_returns_the_reasons_and_allows_one_more_try() -> 
     assert rig.session.tries == 2
 
 
+def test_the_retry_text_says_to_make_a_read_a_reason_asks_for() -> None:
+    assert (
+        "If a reason asks for a read you have not made, such as a read filtered with where "
+        "whose total is 0, make that read before you submit again." in tl.TRY_AGAIN
+    )
+    assert tl.TRY_AGAIN.endswith("If the reads can't support an answer, stop instead.")
+    # a filter is never a source, so the retry text never invites restating one
+    assert (
+        "The values you filter on are not a source: take every number and name from a value "
+        "you cite." in tl.TRY_AGAIN
+    )
+
+
 async def test_a_second_refusal_ends_the_turn_with_no_answer() -> None:
     rig = Rig()
     await _two_reads(rig)
