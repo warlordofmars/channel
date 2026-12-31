@@ -1334,6 +1334,99 @@ class ChannelStack(cdk.Stack):
         )
 
         # ----------------------------------------------------------------
+        # Partner ask function (#661, ADR-0012 §4)
+        # ----------------------------------------------------------------
+        # ``POST /api/ask`` runs in its own function, so a fault or a flood
+        # on the partner's path can't reach Channel's data or starve its
+        # chats. Its role reads two SSM parameters, invokes the ask agent's
+        # three Bedrock models (#662) and writes its own logs, and nothing
+        # else: no table, no JWT secret, no attachments bucket, no MCP-token
+        # key.
+        #
+        # The partner's settings are ONE SecureString per environment.
+        # CloudFormation cannot create a SecureString, so the stack only
+        # references it, as it does the web-search key. Until someone creates
+        # it, the path reads it as missing, which means ``ask_off``.
+        partner_ask_param = ssm.StringParameter.from_secure_string_parameter_attributes(
+            self,
+            "PartnerAskSettingsParam",
+            parameter_name=_ssm_path("partner-ask"),
+        )
+        ask_role = iam.Role(
+            self,
+            "AskLambdaRole",
+            assumed_by=iam.ServicePrincipal("lambda.amazonaws.com"),
+            managed_policies=[
+                iam.ManagedPolicy.from_aws_managed_policy_name(
+                    "service-role/AWSLambdaBasicExecutionRole"
+                )
+            ],
+        )
+        partner_ask_param.grant_read(ask_role)
+        origin_verify_param.grant_read(ask_role)
+        # Bedrock for the ask agent (#662), on exactly the three models
+        # CHANNEL_ASK_MODEL may name. The ARN shapes mirror the API role's:
+        # each foundation model wildcarded across regions, because a ``us.*``
+        # inference profile may route to any member region and Bedrock
+        # checks both ARNs, plus the us inference profile itself.
+        ask_role.add_to_policy(
+            iam.PolicyStatement(
+                actions=["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+                resources=[
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6",
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0",
+                    "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-4-6-v1",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-sonnet-4-6",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0",
+                    f"arn:aws:bedrock:{self.region}:{self.account}:inference-profile/us.anthropic.claude-opus-4-6-v1",
+                ],
+            )
+        )
+
+        ask_fn = lambda_.Function(
+            self,
+            "AskFunction",
+            runtime=lambda_.Runtime.PYTHON_3_12,
+            # Same asset and web adapter as the API; run.sh starts the app
+            # named by CHANNEL_ASGI_APP instead of the chat API.
+            handler="run.sh",
+            code=lambda_code,
+            role=ask_role,
+            environment={
+                "AWS_LAMBDA_EXEC_WRAPPER": "/opt/bootstrap",
+                "AWS_LWA_INVOKE_MODE": "response_stream",
+                "PORT": "8080",
+                "CHANNEL_ASGI_APP": "channel.partner_ask.app:app",
+                "CHANNEL_PARTNER_ASK_PARAM": partner_ask_param.parameter_name,
+                "CHANNEL_ORIGIN_VERIFY_PARAM": origin_verify_param.parameter_name,
+                # The ask agent's model (#662): one of the three granted
+                # to its role above. CH-6 measures which to keep.
+                "CHANNEL_ASK_MODEL": "claude-sonnet-4-6",
+                "APP_VERSION": app_version,
+                "CHANNEL_ENV": env_name,
+            },
+            layers=[awslwa_layer],
+            memory_size=512,
+            # Contract v1 §9: a hard stop at 150 s, past the 100 s answer
+            # deadline and the 15 s first byte.
+            timeout=cdk.Duration.seconds(150),
+            # §9: three questions at once. A fourth is turned away by AWS
+            # and reaches the partner's app as ``unavailable``.
+            reserved_concurrent_executions=3,
+            # No active X-Ray tracing: a trace is one more place a
+            # question's traces could sit.
+            description=f"Channel partner ask route (#661) [{env_name}]",
+        )
+
+        # No ``cors`` option, on purpose. The app sets exactly one
+        # Access-Control-Allow-Origin itself (contract v1 §6); a Function
+        # URL CORS block would add its own headers on top (#651).
+        ask_url = ask_fn.add_function_url(
+            auth_type=lambda_.FunctionUrlAuthType.NONE,
+            invoke_mode=lambda_.InvokeMode.RESPONSE_STREAM,
+        )
+
+        # ----------------------------------------------------------------
         # S3 bucket + CloudFront distribution for the React management UI
         # ----------------------------------------------------------------
         ui_bucket = s3.Bucket(
@@ -1387,6 +1480,16 @@ class ChannelStack(cdk.Stack):
 
         api_cf_origin = origins.HttpOrigin(
             api_origin_domain,
+            protocol_policy=cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
+            origin_ssl_protocols=[cloudfront.OriginSslPolicy.TLS_V1_2],
+            custom_headers=origin_verify_header,
+        )
+        # The ask function's own origin, with the same X-Origin-Verify
+        # header. The read timeout stays at CloudFront's default 30 s: the
+        # stream opens within 15 s and sends a keep-alive after 15 s of
+        # silence (contract v1 §7, §9).
+        ask_cf_origin = origins.HttpOrigin(
+            cdk.Fn.select(2, cdk.Fn.split("/", ask_url.url)),
             protocol_policy=cloudfront.OriginProtocolPolicy.HTTPS_ONLY,
             origin_ssl_protocols=[cloudfront.OriginSslPolicy.TLS_V1_2],
             custom_headers=origin_verify_header,
@@ -1452,6 +1555,17 @@ class ChannelStack(cdk.Stack):
 
         api_behavior = cloudfront.BehaviorOptions(
             origin=api_cf_origin,
+            viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+            cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
+            origin_request_policy=cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+            allowed_methods=cloudfront.AllowedMethods.ALLOW_ALL,
+            response_headers_policy=security_headers_policy,
+        )
+        # ``/api/ask`` goes to the ask function (#661). Forwarding every
+        # viewer header but Host is what carries ``Origin`` to the app's
+        # CORS check; the security-headers policy sets no CORS of its own.
+        ask_behavior = cloudfront.BehaviorOptions(
+            origin=ask_cf_origin,
             viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
             cache_policy=cloudfront.CachePolicy.CACHING_DISABLED,
             origin_request_policy=cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
@@ -1732,6 +1846,8 @@ function handler(event) {
                 response_headers_policy=security_headers_policy,
             ),
             additional_behaviors={
+                # Listed before "/api/*": CloudFront takes the first match.
+                "/api/ask": ask_behavior,
                 "/api/*": api_behavior,
                 "/auth/*": api_behavior,
                 "/health": cloudfront.BehaviorOptions(
@@ -1865,6 +1981,15 @@ function handler(event) {
             self,
             "ApiLogGroup",
             log_group_name=f"/aws/lambda/{api_fn.function_name}",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=data_removal,
+        )
+        # The ask function's own log, with the API's retention. It holds
+        # pass ``jti`` values, codes, counts and times only (contract v1 1.6).
+        logs.LogGroup(
+            self,
+            "AskLogGroup",
+            log_group_name=f"/aws/lambda/{ask_fn.function_name}",
             retention=logs.RetentionDays.ONE_MONTH,
             removal_policy=data_removal,
         )
@@ -2224,6 +2349,28 @@ function handler(event) {
             ),
         )
         _notify(refresh_reuse_alarm)
+
+        # The partner refused Channel's swap secret (contract v1 §3,
+        # ``client_invalid``): every partner question fails as
+        # ``unavailable`` until the setting is fixed. Same shape as the
+        # breach alarm above: sparse by design, one occurrence is the event.
+        partner_secret_alarm = cw.Alarm(
+            self,
+            "PartnerAskSwapClientInvalidAlarm",
+            alarm_name=f"Channel-{env_name}-PartnerAskSwapClientInvalid",
+            metric=_channel_metric("PartnerAskSwapClientInvalid"),
+            threshold=0,
+            evaluation_periods=1,
+            datapoints_to_alarm=1,
+            comparison_operator=cw.ComparisonOperator.GREATER_THAN_THRESHOLD,
+            treat_missing_data=cw.TreatMissingData.NOT_BREACHING,
+            alarm_description=(
+                f"Channel partner ask ({env_name}): the partner refused Channel's shared "
+                "secret at the swap. Every partner question fails until the partner-ask "
+                "setting holds the secret the partner issued."
+            ),
+        )
+        _notify(partner_secret_alarm)
 
         # Lambda throttles — any throttled invocation is a capacity issue to
         # investigate immediately; no tolerance.
@@ -2724,7 +2871,7 @@ function handler(event) {
                 # JWT auth in the application layer enforce access control.
                 NagPackSuppression(
                     id="AwsSolutions-FAS1",
-                    reason="Function URL auth=NONE is intentional; origin-verify header + JWT auth in the application layer enforce access control.",
+                    reason="Function URL auth=NONE is intentional; the origin-verify header plus application-layer credentials (the mgmt JWT, or the partner pass on /api/ask) enforce access control.",
                 ),
                 # SNS topic encryption with KMS would add per-message costs
                 # for alarm notifications. The topic carries no sensitive

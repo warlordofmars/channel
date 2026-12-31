@@ -95,8 +95,10 @@ def configure_logging(service: str) -> None:
     logger.setLevel(logging.INFO)
     logger.propagate = False
 
-    # Silence noisy access logs from uvicorn — we log at middleware level.
-    logging.getLogger("uvicorn.access").propagate = False
+    # Turn off uvicorn's access line: it records the caller's IP, and we
+    # already log each request at middleware level. uvicorn gives this logger
+    # its own handler, so ``propagate`` never mattered; disable the logger (#666).
+    logging.getLogger("uvicorn.access").disabled = True
 
 
 def get_logger(name: str = "channel") -> logging.Logger:

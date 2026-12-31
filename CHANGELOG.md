@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.1.4 — 2026-12-31
+
+Adds the partner-ask path. A partner app's signed-in user can ask one
+question about the partner's own data. Channel answers with short
+statements, and each one links to the row it came from. It ships
+switched off: nothing changes until an environment's partner setting is
+saved. This release also stops the access log from recording callers'
+IP addresses.
+
+### Added
+
+- **The partner-ask contract and its trust model.** ADR-0012 sets the
+  trust class of everything on the ask path. The partner's data and
+  wording are untrusted data, never instructions. The public v1
+  contract, `docs/contracts/partner-ask-v1.md`, fixes:
+  - the pass;
+  - the swap;
+  - the two read tools;
+  - the event stream;
+  - the error codes (#654, #657).
+- **A strict verifier for the partner's one-question pass, plus
+  private partner settings.** The pass is a short-lived ES256 token
+  bound to one question. Each environment keeps its partner settings in
+  one SecureString, cached for 60 seconds. A missing or malformed
+  setting means the path is off (#658).
+- **`POST /api/ask`, on its own function.** The route checks the
+  request and the pass, then trades the pass at the partner for a read
+  credential. It reads through the partner's read address and streams
+  `step` events, then one `answer` or `error`, then `done`. The function
+  runs under its own role, which can read only two parameters, invoke
+  the ask models and write its logs, so a fault on this path can't
+  reach Channel's data. An alarm fires if the partner refuses Channel's
+  shared secret (#661, #665).
+- **A plain-code answer check.** Before the user sees anything, every
+  statement must rest on facts from this question's own reads, with
+  values copied exactly. Twenty-five refusal reasons cover numbers,
+  counts, dates, names, quotes, projects and wording. The rules lean
+  toward refusing. The check's known gaps are listed in its docstring
+  and tracked in #669 (#656, #671).
+- **The ask agent.** It runs on Claude Sonnet 4.6 by default; any of
+  three allowed models can be set in `CHANNEL_ASK_MODEL`. Its three
+  tools are the partner's map, the partner's rows, and
+  `submit_answer`. A question gets:
+  - at most 12 reads (96 KB in all);
+  - two tries at the answer check;
+  - 16 model turns.
+
+  Two refusals end with "not supported". Each question logs one line
+  with counts only: its outcome, reads, tries and tokens (#662, #672).
+
+### Fixed
+
+- **The access log no longer records callers' IP addresses.** Uvicorn's
+  access line logged the client address of every request. It is now
+  turned off in `run.sh`, and the logger is disabled in
+  `logging_config.py`. The earlier `propagate=False` setting had never
+  stopped it (#666, #667).
+
+### Meta
+
+- **A stand-in partner for tests.** It runs on made-up data and serves
+  the full contract: passes, swap, map and rows, plus switches to
+  force each error. The ask path is tested end to end against it, with
+  no real partner (#668).
+- **Release Drafter's config moved to v8** (#659, #664), and the
+  GitHub Actions group was bumped (#649).
+
 ## v0.1.3 — 2026-12-28
 
 Stops the firewall log from keeping sign-in credentials, and finishes

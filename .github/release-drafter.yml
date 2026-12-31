@@ -1,59 +1,61 @@
 # Configuration for release-drafter: aggregates merged PR titles into a
 # draft release so we never have to hand-maintain CHANGELOG `[Unreleased]`.
 # Categories map to the label taxonomy in CLAUDE.md §Backlog labels.
+#
+# Written for release-drafter v8 (#659). v8 removed the unprefixed change
+# variables ($TITLE, $NUMBER, ...) from change templates and folded the old
+# top-level `exclude-labels` and `version-resolver` keys into categories:
+# labels sit under `when`, exclusions are a `pre-exclude` category, and a
+# version bump is a category's `semver-increment` (default: patch).
 
 name-template: "v$RESOLVED_VERSION"
 tag-template: "v$RESOLVED_VERSION"
 
 categories:
   - title: "Features"
-    labels:
-      - "enhancement"
-      - "feature"
+    semver-increment: minor
+    when:
+      labels:
+        - "enhancement"
+        - "feature"
   - title: "Fixes"
-    labels:
-      - "bug"
-      - "fix"
+    when:
+      labels:
+        - "bug"
+        - "fix"
   - title: "Security"
-    labels:
-      - "security"
+    when:
+      label: "security"
   - title: "Docs"
-    labels:
-      - "docs"
+    when:
+      label: "docs"
   - title: "Infrastructure & CI"
-    labels:
-      - "infra"
-      - "ci"
+    when:
+      labels:
+        - "infra"
+        - "ci"
   - title: "Chores"
-    labels:
-      - "chore"
+    when:
+      label: "chore"
+  # A PR labelled skip-changelog is dropped before both the changelog and
+  # the version calculation.
+  - type: pre-exclude
+    when:
+      label: "skip-changelog"
+  # Version-only rules: they move $RESOLVED_VERSION but render no section.
+  - type: version-resolver
+    semver-increment: major
+    when:
+      label: "breaking"
+  # No `when`: the fallback when no other version-resolver rule matches,
+  # standing in for v7's `version-resolver.default: patch`. The highest
+  # increment across all matching categories wins, so Features still
+  # resolves to minor.
+  - type: version-resolver
+    semver-increment: patch
 
-change-template: "- $TITLE (#$NUMBER)"
+change-template: "- $CHANGE_TITLE ($CHANGE_REFERENCE)"
 change-title-escapes: '\<*_&'
-
-version-resolver:
-  major:
-    labels:
-      - "breaking"
-  minor:
-    labels:
-      - "enhancement"
-      - "feature"
-  patch:
-    labels:
-      - "bug"
-      - "fix"
-      - "docs"
-      - "chore"
-      - "infra"
-      - "ci"
-      - "security"
-  default: patch
-
-# Any PR that doesn't match a category above still appears here so
-# nothing is silently dropped.
-exclude-labels:
-  - "skip-changelog"
 
 template: |
   ## What's changed

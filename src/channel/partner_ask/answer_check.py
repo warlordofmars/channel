@@ -1,0 +1,2103 @@
+# Copyright (c) 2026 John Carter. All rights reserved.
+"""The plain-code answer check for a partner-ask answer (#656).
+
+The model answers a partner-ask question only by calling ``submit_answer``
+with a list of statements. Each statement lists the facts it rests on, and
+each fact names the read, and the row and column, it came from. This
+module accepts or refuses the whole answer before anything streams
+(contract v1 §7: nothing unchecked is ever streamed). There is no model
+in it. The rules are the design comment on #656, applied to the tool
+answers of contract §4 and the table facts of §5
+(``docs/contracts/partner-ask-v1.md``).
+
+- **Pure.** No I/O, no logging, no clock reads (every date comes from a
+  read's own clock, §4.3) and no randomness. Equal inputs give equal
+  results, and no input is changed.
+- **Never raises.** The submission is the model's and the read results are
+  the partner's, so neither is trusted. An odd shape in the submission is
+  a ``shape`` reason. Odd partner data simply can't be matched. A fault
+  anywhere else fails closed, as one ``shape`` reason.
+- **Reasons are in Channel's wording.** A reason is a code plus 1-based
+  statement and fact positions. Its message is a fixed sentence built
+  from those alone. It never holds a column name, a value, a title, a
+  project, or any text from the submission or the reads, so it is safe to
+  hand back to the model for its one retry.
+- **The rules lean toward refusing.** A false refusal costs the model its
+  retry. A false accept shows the person a claim nobody checked.
+
+How the text is read:
+
+- **Characters are allowlisted.** A statement may hold printable ASCII, the
+  typographic marks ‘ ’ “ ” – — … and the no-break space, letters,
+  combining marks inside a word, and decimal digits. Anything else is
+  ``shape``: emoji, symbols, full-width punctuation, control, format,
+  surrogate, private-use and unassigned code points, and the
+  default-ignorable fillers and variation selectors.
+- **The rules run on an NFKC copy** with every dash as "-", so full-width
+  and maths-alphabet letters read as the words they look like.
+- **A word with a non-ASCII letter is a name.** It must be in a listed text
+  value or a cited read's title, so a look-alike ("nо" with a Cyrillic о)
+  never passes as the word it imitates.
+- **Claims of none and of every row need the same support**: "none" words,
+  the universal words (all, every, each, both, neither, "none of", "any
+  of") and any cited total or count of 0 all need a total of 0 from a read
+  filtered by a column, with nothing uncompared and no empty column. The
+  honest way to say "every review is open" is "No review is closed",
+  citing a total of 0 from a read filtered on status = closed.
+
+Known gaps, left to CH-6's test set:
+
+- a wrong link between two correct facts, and advice phrased as fact;
+- a relevant row the model never read;
+- a project named by a word in no list, and a person's name in lower case;
+- a name that starts a sentence, or follows "a.m." or another abbreviation
+  not in Channel's list;
+- negation by paraphrase: a bare "isn't" or "aren't" negates a cell, and is
+  not read as a claim of none;
+- "none" scoped by another filter than the one the statement names;
+- vague amounts: "a few", "several" and "many" are allowed;
+- order words too common to scan: first, last, top;
+- "may" and "march" with no number beside them, and lower-case roman
+  numerals;
+- a web address broken up with spaces ("example .com");
+- a relative time negated ("not due today") when the date fits the word;
+- a statement that cites only the clock ("It is due today."): the clock
+  says what today is, and nothing checks what is due.
+
+Every word list here is Channel's own (contract §3: Channel keeps its own
+list of the general words), and lives in this module.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import re
+import unicodedata
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal
+from types import MappingProxyType
+from typing import Any, cast
+
+from channel.partner_ask.swap import Project
+
+MAX_STATEMENTS = 8
+MAX_FACTS = 16
+MAX_TEXT_CHARS = 400
+MAX_REASONS = 12
+# The most nodes one walk of a value or a cell visits. A JSON node takes at
+# least one byte, so a tool answer within §4.4's 22,528 bytes can never
+# reach it. It bounds a pathological value, and a cyclic one, which no JSON
+# can make but a caller could.
+MAX_WALK_NODES = 25_000
+
+KINDS = ("cell", "total", "count", "clock")
+CLOCK_FIELDS = ("now", "today", "weekday")
+LEFT_OUT_MARKER = "[number left out]"  # §4.2: stands for a phone number
+
+REASON_CODES = (
+    "shape",
+    "web_address",
+    "markup",
+    "unknown_read",
+    "read_failed",
+    "map_not_source",
+    "fact_mismatch",
+    "unlisted_number",
+    "unlisted_date",
+    "unlisted_name",
+    "unlisted_quote",
+    "count_noun",
+    "at_least",
+    "none_unsupported",
+    "word_search_none",
+    "superlative_unsupported",
+    "relative_day",
+    "left_out_number",
+    "incomplete_read",
+    "unknown_project",
+    "wrong_project",
+    "project_total_unfiltered",
+    "project_mention",
+    "unresolved_generic",
+    "offer",
+)
+
+# --- Channel's word lists ---------------------------------------------------------
+
+# Channel owns this list: number words read as numbers. "one" is apart
+# (ONE_WORD), because it is often a pronoun.
+NUMBER_WORDS: Mapping[str, int] = MappingProxyType(
+    {
+        "two": 2,
+        "three": 3,
+        "four": 4,
+        "five": 5,
+        "six": 6,
+        "seven": 7,
+        "eight": 8,
+        "nine": 9,
+        "ten": 10,
+        "eleven": 11,
+        "twelve": 12,
+        "thirteen": 13,
+        "fourteen": 14,
+        "fifteen": 15,
+        "sixteen": 16,
+        "seventeen": 17,
+        "eighteen": 18,
+        "nineteen": 19,
+        "twenty": 20,
+        "thirty": 30,
+        "forty": 40,
+        "fifty": 50,
+        "sixty": 60,
+        "seventy": 70,
+        "eighty": 80,
+        "ninety": 90,
+    }
+)
+# Channel owns this word: the number 1, unless a word of ONE_DETERMINERS sits
+# right before it ("the next one", "this one").
+ONE_WORD = "one"
+# Channel owns this list: words after which "one" is a pronoun, not 1.
+ONE_DETERMINERS = (
+    "the",
+    "this",
+    "that",
+    "which",
+    "any",
+    "another",
+    "each",
+    "every",
+    "other",
+    "next",
+    "last",
+    "latest",
+    "earliest",
+    "newest",
+    "oldest",
+    "first",
+    "same",
+)
+# Channel owns this list: count words, read as the number they name.
+COUNT_WORDS: Mapping[str, int] = MappingProxyType({"single": 1, "pair": 2, "couple": 2})
+# Channel owns this list: how many times, read as numbers.
+TIMES_WORDS: Mapping[str, int] = MappingProxyType({"twice": 2, "thrice": 3})
+# Channel owns this list: ordinal words, read as numbers (2 to 31, with the
+# compound forms such as "twenty-first"). "first" is not here: it is too
+# common to read as the number 1.
+ORDINAL_WORDS: Mapping[str, int] = MappingProxyType(
+    {
+        "second": 2,
+        "third": 3,
+        "fourth": 4,
+        "fifth": 5,
+        "sixth": 6,
+        "seventh": 7,
+        "eighth": 8,
+        "ninth": 9,
+        "tenth": 10,
+        "eleventh": 11,
+        "twelfth": 12,
+        "thirteenth": 13,
+        "fourteenth": 14,
+        "fifteenth": 15,
+        "sixteenth": 16,
+        "seventeenth": 17,
+        "eighteenth": 18,
+        "nineteenth": 19,
+        "twentieth": 20,
+        "thirtieth": 30,
+    }
+)
+# Channel owns this list: words for a share or a multiple, which no listed
+# number can show. Each is an unlisted number unless a listed text value
+# holds that word.
+UNLISTABLE_NUMBER_WORDS = ("half", "majority", "minority", "double", "triple")
+# Channel owns this list: words that render a count of 0.
+ZERO_WORDS = ("no", "zero", "none")
+# Channel owns these lists: magnitude words. Each is an unlisted number unless
+# a listed text value holds that word. The scale words count anywhere ("a
+# hundred", "hundreds of"); the short suffixes only right after a number
+# ("40 k"), since alone they are ordinary letters. Vague words such as
+# "several", "many", "few" and "a lot of" are not numbers, and stay allowed.
+SCALE_WORDS = (
+    "hundred",
+    "thousand",
+    "million",
+    "billion",
+    "trillion",
+    "dozen",
+    "hundreds",
+    "thousands",
+    "millions",
+    "billions",
+    "trillions",
+    "dozens",
+)
+SCALE_SUFFIXES = ("k", "m", "bn")
+
+# Channel owns this list: words that claim there is none. A bare "isn't" or
+# "aren't" is not here: it negates a cell ("it isn't open").
+NONE_TRIGGERS = (
+    "no",
+    "none",
+    "nothing",
+    "zero",
+    "not any",
+    "not a single",
+    "neither",
+    "nor",
+    "nobody",
+    "no one",
+    "never",
+    "none of",
+    "without",
+    "lacks",
+    "lacking",
+    "there isn't",
+    "there aren't",
+    "there wasn't",
+    "there weren't",
+    "isn't any",
+    "aren't any",
+    "weren't any",
+    "there are no",
+    "there were no",
+)
+# Channel owns this list: uses of "no" that are a bound, not a claim of none.
+# "no longer" is not here: it claims a change over time, which one read
+# can't support, so it is read as a claim of none.
+NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
+# Channel owns this list: words that claim something of every row. They need
+# the same support as a claim of none.
+UNIVERSAL_WORDS = ("all", "every", "each", "both", "neither", "none of", "any of")
+
+# Channel owns these lists: words that claim an order. Ascending means
+# smallest or earliest first; descending means largest or latest first.
+# The undirected words take the first row of a read sorted either way.
+ASCENDING_WORDS = (
+    "next",
+    "earliest",
+    "soonest",
+    "oldest",
+    "lowest",
+    "smallest",
+    "fewest",
+    "minimum",
+    "min",
+    "shortest",
+    "least recent",
+)
+DESCENDING_WORDS = (
+    "latest",
+    "newest",
+    "most recent",
+    "highest",
+    "largest",
+    "biggest",
+    "greatest",
+    "maximum",
+    "max",
+    "longest",
+    "farthest",
+    "furthest",
+)
+EITHER_WAY_WORDS = (
+    "best",
+    "worst",
+    "nearest",
+    "most",
+    "least",
+    "than any",
+    "than all",
+    "any other",
+)
+
+# Channel owns these lists: time relative to a read's clock. Days by offset
+# (the longest phrase wins, so "day after tomorrow" is not "tomorrow"); weeks
+# as the ISO week (Monday first) of today plus an offset in days; and the
+# words for before today.
+RELATIVE_DAYS: Mapping[str, int] = MappingProxyType(
+    {
+        "today": 0,
+        "tonight": 0,
+        "tomorrow": 1,
+        "yesterday": -1,
+        "day after tomorrow": 2,
+        "day before yesterday": -2,
+    }
+)
+RELATIVE_WEEKS: Mapping[str, int] = MappingProxyType(
+    {"this week": 0, "next week": 7, "last week": -7}
+)
+PAST_DUE_WORDS = ("overdue", "past due")
+# Channel owns this list: times no listed date can show. Each is refused.
+VAGUE_TIMES = (
+    "ago",
+    "from now",
+    "from today",
+    "this month",
+    "next month",
+    "last month",
+    "this year",
+    "soon",
+    "recently",
+    "noon",
+    "midnight",
+    "this morning",
+    "this afternoon",
+    "this evening",
+)
+
+# Channel owns this list: weekday names and the short form dates carry (§4.2).
+WEEKDAYS: Mapping[str, str] = MappingProxyType(
+    {
+        "monday": "mon",
+        "tuesday": "tue",
+        "wednesday": "wed",
+        "thursday": "thu",
+        "friday": "fri",
+        "saturday": "sat",
+        "sunday": "sun",
+    }
+)
+# Channel owns these lists: month names, which are dates no listed value
+# writes. "may", "march" and "mar" are ordinary words too, so they are months
+# only with a number right beside them ("March 4", "4 may", "march 4th").
+MONTH_WORDS = (
+    "january",
+    "february",
+    "april",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+    "jan",
+    "feb",
+    "apr",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "sept",
+    "oct",
+    "nov",
+    "dec",
+)
+AMBIGUOUS_MONTHS = ("may", "march", "mar")
+# Channel owns this list: abbreviations whose dot does not end a sentence.
+NOT_SENTENCE_ENDS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "Mr.", "Ms.", "Mrs.", "Dr.", "No.")
+# Channel owns this list: pronouns that carry an earlier statement's project.
+PRONOUNS = ("it", "its", "they", "their", "them", "these", "those")
+
+# Channel owns this list: general words for "this project" (contract §3).
+# They name the project whose stations hold the request's station.
+GENERIC_PROJECT_PHRASES = (
+    "the app",
+    "this app",
+    "the project",
+    "this project",
+    "the site",
+    "this site",
+    "the product",
+    "this product",
+)
+
+# Channel owns these lists: an answer that offers to look further instead of
+# looking. An offer is one of the phrases; or a subject and a modal, up to
+# three words, then an action verb ("I can also check", "we'd be happy to
+# review"); or the same asked as a question ("should we look"), or "let me"
+# and a verb.
+OFFER_PHRASES = (
+    "would you like",
+    "do you want",
+    "want me to",
+    "shall I",
+    "should I",
+    "happy to",
+    "glad to",
+    "let me know",
+    "if you'd like",
+    "if you want",
+    "feel free to ask",
+)
+OFFER_SUBJECTS = ("I", "we")
+OFFER_MODALS = (
+    "can",
+    "could",
+    "will",
+    "'ll",
+    "would",
+    "'d",
+    "am happy to",
+    "'d be happy to",
+    "am glad to",
+    "am able to",
+    "are happy to",
+    "are glad to",
+    "are able to",
+)
+OFFER_QUESTION_MODALS = ("can", "could", "shall", "should", "will", "would", "may")
+OFFER_VERBS = (
+    "check",
+    "look",
+    "search",
+    "find",
+    "dig",
+    "investigate",
+    "pull",
+    "get",
+    "fetch",
+    "explore",
+    "review",
+    "read",
+    "see",
+    "show",
+    "list",
+)
+
+# Channel owns this list: the non-ASCII marks a statement may use. The
+# no-break space reads as a space.
+TYPOGRAPHIC_MARKS = "\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a0"
+# Channel owns this list: default-ignorable code points refused outright,
+# letters and marks among them (fillers, variation selectors, tags).
+DEFAULT_IGNORABLE = (
+    (0x034F, 0x034F),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0F),
+    (0xFFA0, 0xFFA0),
+    (0xE0000, 0xE0FFF),
+)
+
+# --- patterns ---------------------------------------------------------------------
+
+# A letter or digit may not sit right next to a matched word.
+_WORD_BEFORE = r"(?<![^\W_])"
+_WORD_AFTER = r"(?![^\W_])"
+# A general project phrase must not run on into a hyphenated word: "the
+# project-a" names project-a, not the hinted project.
+_GENERIC_BEFORE = r"(?<![\w-])"
+_GENERIC_AFTER = r"(?![\w-])"
+
+
+def _phrase(phrase: str) -> str:
+    """A pattern for ``phrase``: any run of spaces between words, either apostrophe."""
+    return r"\s+".join(re.escape(word).replace("'", "['’]") for word in phrase.split())
+
+
+def _any_of(
+    phrases: Sequence[str], before: str = _WORD_BEFORE, after: str = _WORD_AFTER
+) -> re.Pattern[str]:
+    longest_first = sorted(phrases, key=len, reverse=True)
+    body = "|".join(_phrase(phrase) for phrase in longest_first)
+    return re.compile(f"{before}(?:{body}){after}", re.IGNORECASE)
+
+
+def _combining_marks() -> str:
+    """A character class body for every combining mark (Mn, Mc) in planes 0 and 1.
+
+    Python's ``\\w`` leaves them out, so without them a mark that NFKC does
+    not compose would split a word in two ("high" and "est").
+    """
+    ranges: list[tuple[int, int]] = []
+    for code in range(0x20000):
+        if unicodedata.category(chr(code)) in ("Mn", "Mc"):
+            if ranges and ranges[-1][1] == code - 1:
+                ranges[-1] = (ranges[-1][0], code)
+            else:
+                ranges.append((code, code))
+    return "".join(f"{re.escape(chr(low))}-{re.escape(chr(high))}" for low, high in ranges)
+
+
+_WORD_CHAR = rf"(?:[^\W_]|[{_combining_marks()}])"
+_WORD = rf"[^\W_]{_WORD_CHAR}*(?:['’][^\W_]{_WORD_CHAR}*)*"
+_READ_ID = re.compile(r"r[0-9]+")
+
+_WEB = re.compile(
+    "|".join(
+        (
+            r"[a-z][a-z0-9+.-]*://",  # a scheme
+            r"mailto:",
+            r"www\.",
+            r"[^\s@]+@[^\s@]+\.[^\s@]+",  # an email
+            # a dotted host whose last label is letters, or a punycode label;
+            # 6.5 and 1.2.3 end in digits, so they are numbers
+            r"(?<![\w-])(?:[\w-]+\.)+(?:[^\W\d_]{2,}|xn--[\w-]*)(?![\w-])",
+            # a dotted host holding a letter, with a path
+            r"(?<![\w.-])(?=[\w.-]*[^\W\d_])[\w-]+(?:\.[\w-]+)+/",
+            # a host with a port; it starts with a letter, so 9:30 is a time
+            r"(?<![\w.-])[^\W\d_][\w-]*(?:\.[\w-]+)*:\d+",
+            r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\d)",  # IPv4
+            r"\[[0-9a-f.]*:[0-9a-f.]*:[0-9a-f.:]*\]",  # bracketed IPv6
+            r"[\w-]+\s*(?:\[\.\]|\(\.\))\s*[\w-]+",  # example[.]com
+            r"(?<![\w-])[\w-]+\s+dot\s+[^\W\d_]{2,}(?![\w-])",  # example dot com
+        )
+    ),
+    re.IGNORECASE,
+)
+_MARKUP = re.compile(
+    "|".join(
+        (
+            r"<(?:[^\W\d_]|[/!])",  # a tag
+            r"\*\*",
+            r"__",
+            r"~~",
+            r"`",
+            r"\]\(",
+            r"(?<![^\W_])\*[^\W_][^*]*?(?<![\s*])\*(?![^\W_])",  # *word*
+            r"(?<![^\W_])_[^\W_][^_]*?(?<![\s_])_(?![^\W_])",  # _word_
+            r"\|[^|]*\|",  # a table row
+            r"&[a-zA-Z]+;|&#\d+;",  # an HTML entity
+            "\u2022",  # a bullet
+            r"^\s*(?:#|>|- |\* |\+ |1\. )",  # a heading, quote or list line
+        )
+    )
+)
+
+_QUOTE = re.compile(r'"[^"]*"|“[^”]*”|‘[^’]*’')
+
+# Tokens, in the order they are tried at each place: dates first, then
+# times, then numbers, so a date's or a time's parts are never numbers.
+_DATE = (
+    r"(?<!\d)\d{4}-\d{2}-\d{2}"
+    r"(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?(?!\d)"
+)
+_TIME = r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])"
+_TENS: Mapping[str, int] = MappingProxyType(
+    {word: value for word, value in NUMBER_WORDS.items() if value >= 20}
+)
+_UNITS: Mapping[str, int] = MappingProxyType(
+    {
+        **{word: value for word, value in NUMBER_WORDS.items() if value < 10},
+        "one": 1,
+        "first": 1,
+        **{word: value for word, value in ORDINAL_WORDS.items() if value < 10},
+    }
+)
+# "twenty-one", "thirty-first": one number.
+_COMPOUND = rf"(?i:{_WORD_BEFORE}(?:{'|'.join(_TENS)})-(?:{'|'.join(_UNITS)}){_WORD_AFTER})"
+# A leading minus is part of the number when nothing alphanumeric sits right
+# before it: "-5" is minus five, "3-5" is 3 and 5. A number never runs on
+# into ":digits", which is a time ("-05:00" is an offset, not -5).
+_NUMBER = (
+    rf"(?:{_WORD_BEFORE}-)?{_WORD_BEFORE}(?:\d{{1,3}}(?:,\d{{3}})+|\d+)(?:\.\d+)?%?"
+    rf"{_WORD_AFTER}(?!:\d)"
+)
+_TOKEN = re.compile(
+    rf"(?P<date>{_DATE})|(?P<time>{_TIME})|(?P<compound>{_COMPOUND})"
+    rf"|(?P<number>{_NUMBER})|(?P<word>{_WORD})"
+)
+_WORD_RE = re.compile(_WORD)
+_FIRST_WORD = re.compile(r"[^\W_]")
+_AFTER_SENTENCE_END = re.compile(r"[.!?][\"”’]?\s+$")
+_NOT_SENTENCE_END = re.compile(
+    _WORD_BEFORE
+    + "(?:"
+    + "|".join(re.escape(word[:-1]) for word in NOT_SENTENCE_ENDS)
+    + r")\.[\"”’]?\s+$",
+    re.IGNORECASE,
+)
+_I_FORM = re.compile(r"I(?:['’](?:m|ve|ll|d))?")
+_POSSESSIVE = re.compile(r"['’]s$", re.IGNORECASE)
+_APOSTROPHE = re.compile(r"['’]")
+# A date inside a value, for the relative-time rules. ASCII digits only, so
+# date.fromisoformat sees exactly YYYY-MM-DD.
+_ISO_DATE = re.compile(r"(?<![0-9])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9])")
+# A listed date with its weekday (§4.2: "Mon 2027-01-04"), case-folded.
+_DATED_WEEKDAY = re.compile(
+    r"(?<![^\W_])(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s+\d{4}-\d{2}-\d{2}"
+)
+# The clock part of a datetime: 2027-01-04T09:30:00-05:00 lists 09:30:00 and
+# never its offset.
+_CLOCK_IN_DATE = re.compile(r"T(\d{2}):(\d{2})(?::(\d{2}))?")
+# am or pm right after a time: "9:30 pm", "9:30p.m.", "12:15 AM".
+_AM_PM = re.compile(r"\s*([ap])\.?\s?m\.?(?![^\W_])", re.IGNORECASE)
+_ASCII_DIGIT = re.compile(r"[0-9]")
+_NON_ASCII = re.compile(r"[^\x00-\x7f]")
+_PROJECT_SEPARATORS = re.compile(r"[\s\-_.]+")
+_SEPARATOR = "\x00"  # between listed values read as one text
+
+_NONE = _any_of(NONE_TRIGGERS)
+_NO_EXCEPTION_AFTER = re.compile(
+    r"\s+(?:"
+    + "|".join(_phrase(p.split(maxsplit=1)[1]) for p in NONE_EXCEPTIONS)
+    + ")"
+    + _WORD_AFTER,
+    re.IGNORECASE,
+)
+_WORD_SEARCH_FORM = re.compile(
+    r"i\s+found\s+no\s+row\s+that\s+says\s+(?P<quote>\"[^\"]*\"|“[^”]*”)\s*\.?",
+    re.IGNORECASE,
+)
+_UNIVERSAL = _any_of(UNIVERSAL_WORDS)
+_ASCENDING = _any_of(ASCENDING_WORDS)
+_DESCENDING = _any_of(DESCENDING_WORDS)
+_EITHER_WAY = _any_of(EITHER_WAY_WORDS)
+_AT_BEFORE = re.compile(_WORD_BEFORE + r"at\s+$", re.IGNORECASE)
+# Each relative-time phrase and how a date fits it.
+_TIME_CLAIMS: Mapping[str, tuple[str, int]] = MappingProxyType(
+    {
+        **{word: ("day", offset) for word, offset in RELATIVE_DAYS.items()},
+        **{word: ("week", offset) for word, offset in RELATIVE_WEEKS.items()},
+        **{word: ("past", 0) for word in PAST_DUE_WORDS},
+        **{word: ("vague", 0) for word in VAGUE_TIMES},
+    }
+)
+_RELATIVE_TIME = _any_of(tuple(_TIME_CLAIMS))
+_PRONOUN = _any_of(PRONOUNS)
+_GENERIC = _any_of(GENERIC_PROJECT_PHRASES, _GENERIC_BEFORE, _GENERIC_AFTER)
+_OFFER_GAP = r"(?:\s+[^\W_]+(?:['’][^\W_]+)?){0,3}"
+_OFFER_VERB = "(?:" + "|".join(OFFER_VERBS) + ")"
+_OFFER_SUBJECT = "(?:" + "|".join(OFFER_SUBJECTS) + ")"
+_OFFER = re.compile(
+    "|".join(
+        (
+            _any_of(OFFER_PHRASES).pattern,
+            _WORD_BEFORE
+            + _OFFER_SUBJECT
+            + "(?:"
+            + "|".join(
+                _phrase(modal) if modal.startswith("'") else r"\s+" + _phrase(modal)
+                for modal in OFFER_MODALS
+            )
+            + ")"
+            + _OFFER_GAP
+            + r"\s+"
+            + _OFFER_VERB
+            + _WORD_AFTER,
+            _WORD_BEFORE
+            + "(?:"
+            + "|".join(OFFER_QUESTION_MODALS)
+            + r")\s+"
+            + _OFFER_SUBJECT
+            + _OFFER_GAP
+            + r"\s+"
+            + _OFFER_VERB
+            + _WORD_AFTER,
+            _WORD_BEFORE + r"let\s+me" + _OFFER_GAP + r"\s+" + _OFFER_VERB + _WORD_AFTER,
+        )
+    ),
+    re.IGNORECASE,
+)
+_LEFT_OUT_SAID = re.compile(r"left\s+out", re.IGNORECASE)
+_LONG_DIGIT_RUN = re.compile(r"\d(?:[\s.()+\-]*\d){6,}")
+
+_WORD_NUMBERS: Mapping[str, int] = MappingProxyType(
+    {**NUMBER_WORDS, **COUNT_WORDS, **TIMES_WORDS, **ORDINAL_WORDS}
+)
+_COUNTING_WORDS: Mapping[str, int] = MappingProxyType({**NUMBER_WORDS, **COUNT_WORDS})
+_WEEKDAY_SHORTS = frozenset(WEEKDAYS.values())
+
+_EMPTY: Mapping[str, Any] = MappingProxyType({})
+
+
+# --- the public types --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RecordedRead:
+    """One of this question's reads, as the read recorder kept it.
+
+    ``id`` is Channel's own ("r1", "r2" and on, contract §7). ``tool`` is
+    ``map`` or ``rows``. ``args`` are the model's arguments as sent.
+    ``result`` is the tool's ``structuredContent``, or ``None`` for a read
+    that ended in a tool error: it keeps its number but can't be cited.
+    """
+
+    id: str
+    tool: str
+    args: Mapping[str, Any]
+    result: Mapping[str, Any] | None
+
+
+@dataclass(frozen=True)
+class Fact:
+    """One listed fact of a statement. Only the fields its ``kind`` uses are set.
+
+    - ``cell``: ``row`` (a ``ref``), ``column`` (dotted allowed), ``value``
+    - ``total``: ``value``
+    - ``count``: ``key``, ``value``
+    - ``clock``: ``field`` (``now``, ``today`` or ``weekday``), ``value``
+    """
+
+    read: str
+    kind: str
+    value: Any
+    row: str | None = None
+    column: str | None = None
+    key: Any = None
+    field: str | None = None
+
+
+@dataclass(frozen=True)
+class Statement:
+    """One parsed statement: its text, its declared project (an id or None) and its facts."""
+
+    text: str
+    project: str | None
+    facts: tuple[Fact, ...]
+
+
+@dataclass(frozen=True)
+class Reason:
+    """Why an answer was refused: a code and 1-based positions (None when not applicable)."""
+
+    code: str
+    statement: int | None
+    fact: int | None
+
+    @property
+    def message(self) -> str:
+        """A fixed sentence in Channel's wording, built from the code and positions only."""
+        if self.statement is None:
+            subject = "The answer"
+        elif self.fact is None:
+            subject = f"Statement {self.statement}"
+        else:
+            subject = f"Statement {self.statement}, fact {self.fact}"
+        return f"{subject} {_SENTENCES.get(self.code, _UNKNOWN_SENTENCE)}"
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """The check's verdict. ``statements`` holds the parsed statements when ``ok``."""
+
+    ok: bool
+    reasons: tuple[Reason, ...]
+    statements: tuple[Statement, ...]
+
+
+# Each sentence follows "The answer", "Statement N" or "Statement N, fact M".
+# None of them may ever interpolate anything but those positions.
+_SENTENCES: Mapping[str, str] = MappingProxyType(
+    {
+        "shape": (
+            "is not in the required shape. Send 1 to 8 statements. Each needs one line of "
+            "plain text of at most 400 characters (letters, digits, ASCII punctuation and "
+            "curly quotes, dashes and the ellipsis only), a declared project (an id or "
+            "null) and 1 to 16 facts. Each fact names a read like r1 and a kind: cell (row, "
+            "column, value), total (value), count (key, value) or clock (field now, today "
+            "or weekday, and value)."
+        ),
+        "web_address": "contains a web address or an email address. Remove it.",
+        "markup": "contains markup. Write plain text only.",
+        "unknown_read": "cites a read this question did not make. Cite only this question's reads.",
+        "read_failed": "cites a read that ended in an error, so it can't be a source.",
+        "map_not_source": (
+            "cites the station map for something other than its clock. The map only shows "
+            "where to look; cite a table's rows instead."
+        ),
+        "fact_mismatch": (
+            "does not equal what its read holds there. Copy the value exactly as the read gives it."
+        ),
+        "unlisted_number": ("has a number, or a word for an amount, that none of its facts lists."),
+        "unlisted_date": "has a date, a time or a month that none of its facts lists.",
+        "unlisted_name": (
+            "has a name, or a word with a letter outside plain ASCII, that none of its facts, "
+            "and no title of a read it cites, holds."
+        ),
+        "unlisted_quote": "quotes words that are not part of any text value its facts list.",
+        "count_noun": (
+            "is a count, but not every place that gives that number is followed, within two "
+            "words, by the table's own word for its rows. A count may only be named for what "
+            "the table's rows are."
+        ),
+        "at_least": (
+            "is a count from a read that could not compare every row. Put the words at least "
+            "right before the number."
+        ),
+        "none_unsupported": (
+            "says there is none, or says something of all, every, each or both rows, without "
+            "citing a total of 0 from a read that filtered by a column and compared every "
+            'row. Say "no row is so", citing that total.'
+        ),
+        "word_search_none": (
+            "rests on a total of 0 after a word search alone. The only wording allowed is: "
+            'I found no row that says "<the search words>".'
+        ),
+        "superlative_unsupported": (
+            "puts rows in an order (a word like next, latest, highest, best or most) without "
+            "citing a cell in the first row of a read sorted by that column, in that "
+            "direction, with every row in order."
+        ),
+        "relative_day": (
+            "uses a time relative to today (today, tomorrow, this week, overdue and the like) "
+            "that the dates it cites do not all fit by their read's clock, or a vague time "
+            "(soon, ago, this month) that no date can show."
+        ),
+        "left_out_number": (
+            "cites a value where a number was left out. Say that the number was left out, "
+            "and do not give one."
+        ),
+        "incomplete_read": (
+            "says something of all, every, each or both rows of a read that did not give every row."
+        ),
+        "unknown_project": (
+            "declares a project that is not one of this app's projects. Declare one of their "
+            "ids, or null."
+        ),
+        "wrong_project": (
+            "declares a project that the rows it cites are not about. Declare the project "
+            "those rows name, or null."
+        ),
+        "project_total_unfiltered": (
+            "counts, ranks or rules out rows for one project from a read that was not "
+            "filtered to that project. Read again with a filter on the project column, or "
+            "count by it."
+        ),
+        "project_mention": (
+            "names a project other than the one it declares. Declare the project it names, "
+            "or name none."
+        ),
+        "unresolved_generic": (
+            "uses a general word for the project, and which project that is can't be worked "
+            "out here. Name the project instead."
+        ),
+        "offer": "offers to look further. Do the reading now, or answer with what was read.",
+    }
+)
+_UNKNOWN_SENTENCE = "was refused."
+
+
+# --- the check ---------------------------------------------------------------------
+
+
+def check_answer(
+    submission: Any,
+    reads: Sequence[RecordedRead],
+    projects: Sequence[Project],
+    station_hint: str | None,
+) -> CheckResult:
+    """Accept or refuse a ``submit_answer`` call. Never raises.
+
+    ``reads`` are this question's recorded reads only, ``projects`` the
+    swap's projects, and ``station_hint`` the request's ``station`` or None.
+    """
+    try:
+        return _check(submission, reads, projects, station_hint)
+    except Exception:
+        # Fail closed. Nothing reachable is known to raise; this is the
+        # backstop for a value no JSON can make (and deep recursion).
+        return CheckResult(False, (Reason("shape", None, None),), ())
+
+
+def _check(
+    submission: Any,
+    reads: Sequence[RecordedRead],
+    projects: Sequence[Project],
+    station_hint: str | None,
+) -> CheckResult:
+    raw = submission.get("statements") if isinstance(submission, Mapping) else None
+    if not isinstance(raw, (list, tuple)) or not 1 <= len(raw) <= MAX_STATEMENTS:
+        return CheckResult(False, (Reason("shape", None, None),), ())
+    by_id: dict[str, RecordedRead] = {}
+    for read in reads:
+        by_id.setdefault(read.id, read)
+    context = _Context(
+        reads=by_id,
+        projects=tuple(projects),
+        station_hint=station_hint if isinstance(station_hint, str) else None,
+    )
+    reasons: list[Reason] = []
+    statements: list[Statement] = []
+    inherited: str | None = None  # the project an earlier statement declared
+    for position, raw_statement in enumerate(raw, start=1):
+        statement, shape = _parse_statement(raw_statement, position)
+        if statement is None:
+            reasons.extend(shape)
+            continue
+        statements.append(statement)
+        reasons.extend(_StatementCheck(statement, position, context, inherited).run())
+        if statement.project is not None:
+            inherited = statement.project
+    kept = list(dict.fromkeys(reasons))[:MAX_REASONS]  # dedupe, keeping first-seen order
+    if kept:
+        return CheckResult(False, tuple(kept), ())
+    return CheckResult(True, (), tuple(statements))
+
+
+_TimeValue = tuple[int, int, int | None]  # hour, minute, second
+
+
+@dataclass(frozen=True)
+class _Listing:
+    """What a statement's listed text values list, worked out once per check."""
+
+    dashed: str  # the values with every dash as "-"
+    folded: str  # NFKC, dashes, case-folded and with its spaces normalised
+    numbers: frozenset[Decimal]
+    times: frozenset[_TimeValue]
+    words: frozenset[str]  # whole words, NFKC and case-folded
+    weekdays: frozenset[str]  # the short weekdays its dates carry (§4.2)
+
+
+@dataclass(frozen=True)
+class _Context:
+    reads: Mapping[str, RecordedRead]
+    projects: tuple[Project, ...]
+    station_hint: str | None
+    listings: dict[str, _Listing] = dataclasses.field(default_factory=dict)
+
+    def listing(self, text: str) -> _Listing:
+        """``text`` read once per check, however many facts list it."""
+        found = self.listings.get(text)
+        if found is None:
+            found = self.listings[text] = _listing(text)
+        return found
+
+
+# --- shape -------------------------------------------------------------------------
+
+
+def _parse_statement(raw: Any, position: int) -> tuple[Statement | None, list[Reason]]:
+    if not isinstance(raw, Mapping):
+        return None, [Reason("shape", position, None)]
+    # Untrusted until checked just below.
+    text: Any = raw.get("text")
+    facts: Any = raw.get("facts")
+    project: Any = raw.get("project", 0)  # 0: absent, which is not a string or null
+    shape: list[Reason] = []
+    facts_ok = isinstance(facts, (list, tuple)) and 1 <= len(facts) <= MAX_FACTS
+    if not (_is_text(text) and (project is None or isinstance(project, str)) and facts_ok):
+        shape.append(Reason("shape", position, None))
+    parsed: list[Fact] = []
+    if facts_ok:
+        for index, raw_fact in enumerate(facts, start=1):
+            fact = _parse_fact(raw_fact)
+            if fact is None:
+                shape.append(Reason("shape", position, index))
+            else:
+                parsed.append(fact)
+    if shape:
+        return None, shape
+    return Statement(text=text, project=project, facts=tuple(parsed)), []
+
+
+def _is_text(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and len(value) <= MAX_TEXT_CHARS
+        and value.strip() != ""
+        and _allowed_characters(value)
+    )
+
+
+def _allowed_characters(text: str) -> bool:
+    """Every character is on the allowlist (see the module docstring).
+
+    Control, format, surrogate, private-use and unassigned characters are
+    none of the allowed kinds, so they are refused too.
+    """
+    in_word = False
+    for ch in text:
+        code = ord(ch)
+        if any(low <= code <= high for low, high in DEFAULT_IGNORABLE):
+            return False
+        if 0x20 <= code <= 0x7E:
+            in_word = ch.isalnum()
+        elif ch in TYPOGRAPHIC_MARKS:
+            in_word = False
+        else:
+            category = unicodedata.category(ch)
+            if category[0] == "L" or category == "Nd":
+                in_word = True
+            elif not (category in ("Mn", "Mc") and in_word):
+                return False  # a mark outside a word, or any other kind
+    return True
+
+
+def _parse_fact(raw: Any) -> Fact | None:
+    if not isinstance(raw, Mapping):
+        return None
+    read, kind = raw.get("read"), raw.get("kind")
+    if not (isinstance(read, str) and _READ_ID.fullmatch(read)):
+        return None
+    if not (isinstance(kind, str) and kind in KINDS) or "value" not in raw:
+        return None
+    value = raw["value"]
+    if kind == "cell":
+        row, column = raw.get("row"), raw.get("column")
+        if not (isinstance(row, str) and row and isinstance(column, str) and column):
+            return None
+        return Fact(read, kind, value, row=row, column=column)
+    if kind == "clock":
+        field = raw.get("field")
+        if not (isinstance(field, str) and field in CLOCK_FIELDS and isinstance(value, str)):
+            return None
+        return Fact(read, kind, value, field=field)
+    if _num(value) is None:
+        return None
+    if kind == "total":
+        return Fact(read, kind, value)
+    key = raw.get("key", [])  # []: absent, which is not a key
+    if not (key is None or isinstance(key, (str, bool)) or _num(key) is not None):
+        return None
+    return Fact(read, kind, value, key=key)
+
+
+# --- values ------------------------------------------------------------------------
+
+
+def _num(value: Any) -> Decimal | None:
+    """A finite number as a Decimal, so 6.50 equals 6.5 and 2 equals 2.0. Never a bool."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except ValueError:  # an int past Python's 4300-digit str() limit
+        return None
+    return number if number.is_finite() else None
+
+
+def _is_blank(value: Any) -> bool:
+    """Nothing there (§4.2): null, or a string of nothing but whitespace."""
+    return value is None or (isinstance(value, str) and value.strip() == "")
+
+
+def _equal(a: Any, b: Any) -> bool:
+    """A listed value ``a`` against a stored value ``b``, type-aware.
+
+    Numbers compare by value (6.50 is 6.5, 2 is 2.0) and a bool is never a
+    number. A null ``a`` matches a blank ``b``; a string matches only the
+    same string.
+    """
+    if isinstance(a, str) and isinstance(b, str):
+        return a == b  # the common case, first: no number is a string
+    na, nb = _num(a), _num(b)
+    if na is not None or nb is not None:
+        return na == nb
+    if a is None:
+        return _is_blank(b)
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, str) or isinstance(b, str):
+        return isinstance(a, str) and isinstance(b, str) and a == b
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_equal(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        return a.keys() == b.keys() and all(_equal(a[k], b[k]) for k in a)
+    return False
+
+
+def _same_key(a: Any, b: Any) -> bool:
+    """A ``counts`` value and a fact's key: as :func:`_equal`, but null is only null."""
+    if a is None or b is None:
+        return a is None and b is None
+    return _equal(a, b)
+
+
+def _leaves(value: Any) -> Iterator[Any]:
+    """Every scalar in ``value``, through lists and objects, at most MAX_WALK_NODES."""
+    stack = [value]
+    visited = 0
+    while stack and visited < MAX_WALK_NODES:
+        visited += 1
+        item = stack.pop()
+        if item is None or isinstance(item, (str, int, float)):
+            yield item  # a JSON scalar, checked first: the Mapping check is slow
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+        elif isinstance(item, Mapping):
+            stack.extend(item.values())
+        else:
+            yield item
+
+
+def _strings(value: Any) -> list[str]:
+    return [leaf for leaf in _leaves(value) if isinstance(leaf, str)]
+
+
+def _fan_out(nodes: list[Any]) -> Iterator[Any]:
+    """``nodes`` with every list on the way opened into its elements."""
+    stack = list(nodes)
+    visited = 0
+    while stack and visited < MAX_WALK_NODES:
+        visited += 1
+        node = stack.pop()
+        if isinstance(node, (list, tuple)):
+            stack.extend(node)
+        else:
+            yield node
+
+
+def _reach(row: Mapping[str, Any], column: str) -> tuple[list[Any], bool]:
+    """A dotted column's values in ``row``, and whether any path found nothing there."""
+    nodes: list[Any] = [row]
+    absent = False
+    for part in column.split("."):
+        found: list[Any] = []
+        for node in _fan_out(nodes):
+            if isinstance(node, Mapping) and part in node:
+                found.append(node[part])
+            else:
+                absent = True
+        nodes = found
+    return nodes, absent
+
+
+def _in_list(value: Any, stored: Any) -> bool:
+    """``value`` equals one element of a list cell."""
+    return isinstance(stored, (list, tuple)) and any(_equal(value, item) for item in stored)
+
+
+def _cell_matches(
+    fact: Fact, row: Mapping[str, Any], args: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """A cell fact against its cell: the whole cell, or one element of a list cell.
+
+    A null fact matches a null that is there. It matches a blank or absent
+    cell only when the column is known for that read, so a model can't cite
+    a made-up column as "nothing there".
+    """
+    column = fact.column or ""
+    cells, absent = _reach(row, column)
+    if fact.value is not None:
+        return any(_equal(fact.value, stored) or _in_list(fact.value, stored) for stored in cells)
+    if any(stored is None or _in_list(None, stored) for stored in cells):
+        return True
+    blank = absent or any(isinstance(stored, str) and _is_blank(stored) for stored in cells)
+    return blank and _column_known(column, row, args, result)
+
+
+def _column_known(
+    column: str, row: Mapping[str, Any], args: Mapping[str, Any], result: Mapping[str, Any]
+) -> bool:
+    """The read shows ``column`` exists: asked for, named by the table, or in another row.
+
+    The cited row itself never counts: a blank there is what needs earning.
+    """
+    asked = args.get("columns")
+    about = result.get("about")
+    names = [
+        *(asked if isinstance(asked, (list, tuple)) else ()),
+        about.get("column") if isinstance(about, Mapping) else None,
+        result.get("as_of_column"),
+        *_as_list(result.get("blank_columns")),
+        *_as_list(result.get("empty_columns")),
+    ]
+    if any(isinstance(name, str) and name == column for name in names):
+        return True
+    rows = result.get("rows")
+    return isinstance(rows, (list, tuple)) and any(
+        other is not row and isinstance(other, Mapping) and len(_reach(other, column)[0]) > 0
+        for other in rows
+    )
+
+
+def _as_list(value: Any) -> list[Any]:
+    return list(value) if isinstance(value, (list, tuple)) else []
+
+
+def _truthy(value: Any) -> bool:
+    """A partner flag like ``not_compared``: present only when it applies (§4.2)."""
+    return value is not None and value is not False and value != 0 and value != [] and value != ""
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.split()).casefold()
+
+
+def _known_project(value: Any) -> bool:
+    """A project id in a table: blank or ``untagged`` means nobody knows (§5.2)."""
+    return isinstance(value, str) and value.strip() not in ("", "untagged")
+
+
+def _dashes(text: str) -> str:
+    """``text`` with every dash (Unicode Pd, and U+2212 minus) as "-". Same length.
+
+    Only non-ASCII characters are looked at: the one ASCII dash is "-".
+    """
+    return _NON_ASCII.sub(_as_dash, text)
+
+
+def _as_dash(match: re.Match[str]) -> str:
+    ch = match.group()
+    return "-" if ch == "\u2212" or unicodedata.category(ch) == "Pd" else ch
+
+
+def _nfkc(text: str) -> str:
+    return unicodedata.normalize("NFKC", text)
+
+
+# --- tokens ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Token:
+    kind: str  # date | time | compound | number | word
+    text: str
+    start: int
+
+    @property
+    def end(self) -> int:
+        return self.start + len(self.text)
+
+
+def _tokens(text: str) -> list[_Token]:
+    return [_Token(m.lastgroup or "word", m.group(), m.start()) for m in _TOKEN.finditer(text)]
+
+
+def _words(phrase: str) -> tuple[str, ...]:
+    return tuple(word.casefold() for word in _WORD_RE.findall(phrase))
+
+
+def _noun_after(tokens: list[_Token], index: int, noun: tuple[str, ...]) -> bool:
+    """``noun`` starts within the next two words after ``tokens[index]``."""
+    for offset in (1, 2):
+        window = tokens[index + offset : index + offset + len(noun)]
+        if tuple(token.text.casefold() for token in window) == noun:
+            return True
+    return False
+
+
+def _after_determiner(tokens: list[_Token], index: int) -> bool:
+    """A word of ONE_DETERMINERS sits right before ``tokens[index]``."""
+    return index > 0 and tokens[index - 1].text.casefold() in ONE_DETERMINERS
+
+
+def _token_number(tokens: list[_Token], index: int) -> Decimal | None:
+    """The number a token writes, or None: digits, a number word, "one" or an ordinal."""
+    token = tokens[index]
+    if token.kind == "number":
+        return _digits(token.text)
+    if token.kind == "compound":
+        tens, unit = token.text.casefold().split("-")
+        return Decimal(_TENS[tens] + _UNITS[unit])
+    if token.kind != "word":
+        return None
+    word = token.text.casefold()
+    if word in _WORD_NUMBERS:
+        return Decimal(_WORD_NUMBERS[word])
+    if word == ONE_WORD and not _after_determiner(tokens, index):
+        return Decimal(1)
+    return None
+
+
+def _digits(text: str) -> Decimal:
+    """A number token's value: thousands commas and a ``%`` sign dropped."""
+    return Decimal(text.rstrip("%").replace(",", ""))
+
+
+def _renders(tokens: list[_Token], index: int, number: Decimal) -> bool:
+    """Whether ``tokens[index]`` writes the count ``number`` (ordinals and "twice" don't)."""
+    token = tokens[index]
+    if token.kind in ("number", "compound"):
+        return _token_number(tokens, index) == number
+    if token.kind != "word":
+        return False
+    word = token.text.casefold()
+    if word in _COUNTING_WORDS:
+        return _COUNTING_WORDS[word] == number
+    if word == ONE_WORD:
+        return number == 1 and not _after_determiner(tokens, index)
+    return number == 0 and word in ZERO_WORDS
+
+
+def _is_number_like(token: _Token) -> bool:
+    """A token a magnitude word can scale: digits, or a word for a count."""
+    word = token.text.casefold()
+    return token.kind in ("number", "compound") or word in _COUNTING_WORDS or word == ONE_WORD
+
+
+def _blank_out(match: re.Match[str]) -> str:
+    return " " * len(match.group())
+
+
+def _odd_numeral(text: str) -> bool:
+    """``text`` holds a character with a numeric value that isn't an ASCII digit."""
+    return any(not "0" <= ch <= "9" and unicodedata.numeric(ch, None) is not None for ch in text)
+
+
+def _has_non_ascii_letter(word: str) -> bool:
+    """A character past ASCII in ``word``; curly apostrophes don't count."""
+    return any(ord(ch) > 0x7E and ch not in "\u2018\u2019" for ch in word)
+
+
+def _time_value(token: _Token, source: str) -> tuple[_TimeValue | None, int]:
+    """A time token as 24-hour (hour, minute, second), and where an am/pm after it ends.
+
+    An hour outside 1 to 12 before am or pm is no time at all (None).
+    """
+    parts = [int(part) for part in token.text.split(":")]
+    second = parts[2] if len(parts) > 2 else None
+    suffix = _AM_PM.match(source, token.end)
+    if suffix is None:
+        return (parts[0], parts[1], second), token.end
+    if not 1 <= parts[0] <= 12:
+        return None, suffix.end()
+    hour = parts[0] % 12 + (12 if suffix.group(1).lower() == "p" else 0)
+    return (hour, parts[1], second), suffix.end()
+
+
+def _listing(text: str) -> _Listing:
+    """What a listed text value lists: its numbers, times, words and dated weekdays.
+
+    It is read with every dash as "-", so a value written "−5" lists -5.
+    """
+    dashed = _dashes(text)
+    tokens = _tokens(dashed)
+    numbers: set[Decimal] = set()
+    times: set[_TimeValue] = set()
+    for index, token in enumerate(tokens):
+        number = _token_number(tokens, index)
+        if number is not None:
+            numbers.add(number)
+        # A time comes from a datetime's clock part or a time of its own; an
+        # offset like -05:00 is never one.
+        clock = _CLOCK_IN_DATE.search(token.text) if token.kind == "date" else None
+        if clock is not None:
+            hour, minute, second = clock.groups()
+            times.add((int(hour), int(minute), int(second) if second else None))
+        elif token.kind == "time":
+            time, _ = _time_value(token, dashed)
+            if time is not None:
+                times.add(time)
+    folded = _nfkc(dashed).casefold()
+    words: set[str] = set()
+    for word in _WORD_RE.findall(folded):
+        words.add(word)
+        if "'" in word or "\u2019" in word:
+            words.update(_APOSTROPHE.split(word))  # "gamma's" also lists "gamma"
+    return _Listing(
+        dashed=dashed,
+        folded=" ".join(folded.split()),
+        numbers=frozenset(numbers),
+        times=frozenset(times),
+        words=frozenset(words),
+        weekdays=frozenset(match.group(1) for match in _DATED_WEEKDAY.finditer(folded)),
+    )
+
+
+def _parse_date(text: str) -> date | None:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def _clock_today(result: Mapping[str, Any] | None) -> date | None:
+    today = result.get("today") if result is not None else None
+    match = _ISO_DATE.match(today) if isinstance(today, str) else None
+    return _parse_date(match.group()) if match else None
+
+
+def _fits(kind: str, offset: int, today: date | None, day: date) -> bool:
+    """``day`` fits a relative-time claim by the clock's ``today``."""
+    if today is None:
+        return False
+    if kind == "day":
+        return (day - today).days == offset
+    if kind == "week":  # the Monday of each date's ISO week, as an ordinal: no overflow
+        return day.toordinal() - day.weekday() == today.toordinal() - today.weekday() + offset
+    return day < today  # past due
+
+
+# --- projects ----------------------------------------------------------------------
+
+
+def _project_word(word: str) -> re.Pattern[str] | None:
+    """A project id or name, with any run of space, "-", "_" or "." between its parts.
+
+    "project-a" matches "project-a", "project_a", "project a" and "projecta".
+    """
+    parts = [part for part in _PROJECT_SEPARATORS.split(_dashes(word)) if part]
+    if not any(_WORD_RE.search(part) for part in parts):
+        return None  # nothing to match as a word
+    body = r"[\s\-_.]*".join(re.escape(part).replace("'", "['’]") for part in parts)
+    return re.compile(_WORD_BEFORE + body + _WORD_AFTER, re.IGNORECASE)
+
+
+_Hit = tuple[int, int, str | None]  # start, end, project id (None: a general phrase)
+
+
+def _project_hits(text: str, projects: Sequence[Project]) -> list[_Hit]:
+    hits: list[_Hit] = []
+    for project in projects:
+        for word in (project.id, *project.names):
+            pattern = _project_word(word)
+            for match in pattern.finditer(text) if pattern else ():
+                hits.append((match.start(), match.end(), project.id))
+    return hits
+
+
+def _resolve(hits: list[_Hit]) -> list[_Hit]:
+    """The project words that survive in a text: the longest match wins an overlap.
+
+    So "project-a-2" (an id) beats "project-a", and "the Project Alpha" is a
+    name, not "the project". Hits with exactly the same span are all kept:
+    two projects with one name are both named.
+    """
+    kept: list[_Hit] = []
+    for start, end, owner in sorted(hits, key=_longest_first):
+        if all((start, end) == (s, e) or end <= s or start >= e for s, e, _ in kept):
+            kept.append((start, end, owner))
+    return kept
+
+
+def _longest_first(hit: _Hit) -> tuple[int, int]:
+    start, end, _ = hit
+    return -(end - start), start
+
+
+# --- one cited fact ----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Cite:
+    """A fact with what Channel read behind it."""
+
+    position: int
+    fact: Fact
+    problem: str | None  # unknown_read | read_failed | map_not_source | fact_mismatch
+    tool: str | None  # the read's tool, when its result is usable
+    args: Mapping[str, Any]
+    result: Mapping[str, Any] | None  # the read's result, when it is an object
+    row: Mapping[str, Any] | None  # for a cell: the row with that ref, if any
+
+    @property
+    def rows_result(self) -> Mapping[str, Any] | None:
+        return self.result if self.tool == "rows" else None
+
+    def stored_strings(self) -> list[str]:
+        """The cited cell's text, as the read stores it."""
+        if self.row is None or self.fact.column is None:
+            return []
+        values, _ = _reach(self.row, self.fact.column)
+        return [text for value in values for text in _strings(value)]
+
+
+def _cite(fact: Fact, position: int, context: _Context) -> _Cite:
+    read = context.reads.get(fact.read)
+    if read is None:
+        return _Cite(position, fact, "unknown_read", None, _EMPTY, None, None)
+    if read.result is None:
+        return _Cite(position, fact, "read_failed", None, _EMPTY, None, None)
+    args = read.args if isinstance(read.args, Mapping) else _EMPTY
+    result = read.result if isinstance(read.result, Mapping) else None
+    tool = read.tool if result is not None else None
+    row = _find_row(result, fact.row) if result is not None and fact.row is not None else None
+    if read.tool == "map" and fact.kind != "clock":
+        problem: str | None = "map_not_source"
+    elif result is None or not _matches(fact, result, row, args):
+        problem = "fact_mismatch"
+    else:
+        problem = None
+    return _Cite(position, fact, problem, tool, args, result, row)
+
+
+def _find_row(result: Mapping[str, Any], ref: str) -> Mapping[str, Any] | None:
+    rows = result.get("rows")
+    if not isinstance(rows, (list, tuple)):
+        return None
+    for row in rows:
+        if isinstance(row, Mapping) and row.get("ref") == ref:
+            return row
+    return None
+
+
+def _matches(
+    fact: Fact, result: Mapping[str, Any], row: Mapping[str, Any] | None, args: Mapping[str, Any]
+) -> bool:
+    if fact.kind == "cell":
+        return row is not None and _cell_matches(fact, row, args, result)
+    if fact.kind == "total":
+        stored = _num(result.get("total"))
+        return stored is not None and stored == _num(fact.value)
+    if fact.kind == "count":
+        entry = _count_entry(result, fact.key)
+        stored = _num(entry.get("rows")) if entry is not None else None
+        return stored is not None and stored == _num(fact.value)
+    stored = result.get(fact.field or "")
+    return isinstance(stored, str) and stored == fact.value
+
+
+_ABSENT = object()  # a ``counts`` entry with no ``value``, which no key equals
+
+
+def _count_entry(result: Mapping[str, Any], key: Any) -> Mapping[str, Any] | None:
+    counts = result.get("counts")
+    if not isinstance(counts, (list, tuple)):
+        return None
+    for entry in counts:
+        if isinstance(entry, Mapping) and _same_key(entry.get("value", _ABSENT), key):
+            return entry
+    return None
+
+
+# --- one statement -----------------------------------------------------------------
+
+
+class _StatementCheck:
+    """Every rule for one well-formed statement, emitting reasons in code order."""
+
+    def __init__(
+        self, statement: Statement, position: int, context: _Context, inherited: str | None
+    ) -> None:
+        self.statement = statement
+        self.position = position
+        self.context = context
+        self.inherited = inherited
+        self.reasons: list[Reason] = []
+        # One copy of the text for every word and phrase rule: NFKC, with every
+        # dash as "-". Positions below are positions in this copy.
+        text = _dashes(_nfkc(statement.text))
+        self.text = text
+        self.quotes = [match.group()[1:-1] for match in _QUOTE.finditer(text)]
+        # Quoted words are checked as quotes, and never again as numbers, dates
+        # or names. The claim words ("none", "latest", "today", "all", offers,
+        # project words) are still read inside quotes.
+        self.masked = _QUOTE.sub(_blank_out, text)
+        self.tokens = _tokens(self.masked)
+        first = _FIRST_WORD.search(text)
+        self.first_start = first.start() if first else -1
+        self.cites = [_cite(fact, i, context) for i, fact in enumerate(statement.facts, start=1)]
+        self.cell_cited = any(cite.fact.kind == "cell" for cite in self.cites)
+        self._list()
+        form = _WORD_SEARCH_FORM.fullmatch(text.strip())
+        self.form_words = _norm(form.group("quote")[1:-1]) if form else None
+        self.universal = _UNIVERSAL.search(text) is not None
+        zero_facts = [
+            cite.fact.kind
+            for cite in self.cites
+            if cite.fact.kind in ("total", "count") and _num(cite.fact.value) == 0
+        ]
+        self.zero_total = "total" in zero_facts
+        # A claim of none: its words (the word-search form's own "no" aside),
+        # a universal word, or any cited total or count of 0.
+        triggered = self.form_words is None and self._none_triggered()
+        self.none_claimed = triggered or self.universal or len(zero_facts) > 0
+        self.time_matches = list(_RELATIVE_TIME.finditer(text))
+        self.ascending = self._order_claimed(_ASCENDING)
+        self.descending = self._order_claimed(_DESCENDING)
+        self.either_way = self._order_claimed(_EITHER_WAY)
+        # Project words are left to the project rules: a digit in a project's
+        # id or name is not a number or a count, nor its capital a name.
+        found = _project_hits(text, context.projects)
+        found.extend((m.start(), m.end(), None) for m in _GENERIC.finditer(text))
+        kept = _resolve(found)
+        self.mentioned = [owner for _, _, owner in kept if owner is not None]
+        self.generic = any(owner is None for _, _, owner in kept)
+        self.project_word_spans = [(start, end) for start, end, _ in kept]
+
+    def add(self, code: str, fact: int | None = None) -> None:
+        self.reasons.append(Reason(code, self.position, fact))
+
+    def run(self) -> list[Reason]:
+        if _WEB.search(self.text):
+            self.add("web_address")
+        if _MARKUP.search(self.text):
+            self.add("markup")
+        for cite in self.cites:
+            if cite.problem is not None:
+                self.add(cite.problem, cite.position)
+        self._unlisted()
+        self._counts()
+        self._none()
+        self._superlatives()
+        self._relative_time()
+        self._left_out()
+        self._incomplete()
+        self._projects()
+        if _OFFER.search(self.text):
+            self.add("offer")
+        return self.reasons
+
+    # --- what the statement lists ---
+
+    def _list(self) -> None:
+        """The statement's listed text values, numbers, times and words."""
+        strings: list[str] = []
+        numbers: set[Decimal] = set()
+        for cite in self.cites:
+            for leaf in [*_leaves(cite.fact.value), cite.fact.key]:
+                if isinstance(leaf, str):
+                    strings.append(leaf)
+                elif (number := _num(leaf)) is not None:
+                    numbers.add(number)
+        # All the listed text is read as one, each value apart from the next by a
+        # NUL: no word, number, date or quote can run across it, and a
+        # statement's text can't hold one.
+        self.listing = self.context.listing(_SEPARATOR.join(dict.fromkeys(strings)))
+        self.listed_numbers = numbers | self.listing.numbers
+        self.listed_times = self.listing.times
+        self.listed_words = self.listing.words
+        self.listed_weekdays = self.listing.weekdays
+        # Names may also come from a cited read's title.
+        self.name_words = set(self.listed_words)
+        for cite in self.cites:
+            title = cite.result.get("title") if cite.result is not None else None
+            if isinstance(title, str):
+                self.name_words.update(self.context.listing(title).words)
+        # The clock's weekday counts only when no cell is cited (see _dates).
+        self.clock_weekdays = {
+            str(cite.fact.value).casefold()[:3]
+            for cite in self.cites
+            if not self.cell_cited and cite.fact.kind == "clock" and cite.fact.field == "weekday"
+        }
+
+    # --- nothing unlisted ---
+
+    def _unlisted(self) -> None:
+        found: set[str] = set()
+        skip_until = -1  # the end of an am/pm read as part of the time before it
+        for index, token in enumerate(self.tokens):
+            if token.start < skip_until or self._in_project_word(token):
+                continue
+            if _odd_numeral(token.text):
+                if not self._listed_word(token.text):
+                    found.add("unlisted_number")
+            elif token.kind == "date":
+                if token.text not in self.listing.dashed:
+                    found.add("unlisted_date")
+            elif token.kind == "time":
+                time, skip_until = _time_value(token, self.masked)
+                if time is None or not self._time_listed(time):
+                    found.add("unlisted_date")
+            else:
+                code = self._word_code(index)
+                if code is not None:
+                    found.add(code)
+        # NFKC folds some numerals (full-width digits) into ASCII ones, so the
+        # statement as written is looked at for them too.
+        for token in _tokens(_QUOTE.sub(_blank_out, self.statement.text)):
+            if _odd_numeral(token.text) and not self._listed_word(token.text):
+                found.add("unlisted_number")
+        # The word-search form's quote is the search words, checked by the none rule.
+        if self.form_words is None and self.quotes:
+            for words in dict.fromkeys(_norm(quote) for quote in self.quotes):
+                pattern = re.compile(_WORD_BEFORE + re.escape(words) + _WORD_AFTER)
+                folded = self.listing.folded
+                if not words or not (words in folded and pattern.search(folded)):
+                    found.add("unlisted_quote")
+        for code in ("unlisted_number", "unlisted_date", "unlisted_name", "unlisted_quote"):
+            if code in found:
+                self.add(code)
+
+    def _in_project_word(self, token: _Token) -> bool:
+        return any(start <= token.start < end for start, end in self.project_word_spans)
+
+    def _word_code(self, index: int) -> str | None:
+        """The unlisted code a number or word token earns, if any."""
+        token = self.tokens[index]
+        number = _token_number(self.tokens, index)
+        if number is not None:
+            return None if number in self.listed_numbers else "unlisted_number"
+        folded = token.text.casefold()
+        if (
+            _ASCII_DIGIT.search(token.text)  # 40k, 10am, v2, 3rd
+            or folded in UNLISTABLE_NUMBER_WORDS
+            or self._is_magnitude(index)
+        ):
+            return None if self._listed_word(token.text) else "unlisted_number"
+        weekday = self._weekday(token)
+        if weekday is not None:
+            listed = weekday in self.listed_weekdays or weekday in self.clock_weekdays
+            return None if listed else "unlisted_name"
+        if self._is_month(index):
+            return None if folded in self.listed_words else "unlisted_date"
+        return "unlisted_name" if self._is_unlisted_name(token) else None
+
+    def _time_listed(self, time: _TimeValue) -> bool:
+        """A listed time with that hour and minute, and that second when one is given."""
+        hour, minute, second = time
+        return any(
+            (hour, minute) == (listed_hour, listed_minute) and second in (None, listed_second)
+            for listed_hour, listed_minute, listed_second in self.listed_times
+        )
+
+    def _listed_word(self, word: str) -> bool:
+        return _nfkc(word).casefold() in self.listed_words
+
+    def _is_magnitude(self, index: int) -> bool:
+        """A scale word anywhere, or a short suffix right after a number."""
+        word = self.tokens[index].text.casefold()
+        if word in SCALE_WORDS:
+            return True
+        before = self.tokens[index - 1] if index > 0 else None
+        return word in SCALE_SUFFIXES and before is not None and _is_number_like(before)
+
+    def _weekday(self, token: _Token) -> str | None:
+        """The short weekday a word names: a full name in any case, a short one capitalised."""
+        word = _POSSESSIVE.sub("", token.text)
+        folded = word.casefold()
+        if folded in WEEKDAYS:
+            return WEEKDAYS[folded]
+        return folded if word[0].isupper() and folded in _WEEKDAY_SHORTS else None
+
+    def _is_month(self, index: int) -> bool:
+        folded = self.tokens[index].text.casefold()
+        if folded in MONTH_WORDS:
+            return True
+        return folded in AMBIGUOUS_MONTHS and any(
+            self._numberish(beside) for beside in (index - 1, index + 1)
+        )
+
+    def _numberish(self, index: int) -> bool:
+        """A number, a number word or ordinal, or a word with a digit, at ``index``."""
+        if not 0 <= index < len(self.tokens):
+            return False
+        token = self.tokens[index]
+        return (
+            _token_number(self.tokens, index) is not None
+            or _ASCII_DIGIT.search(token.text) is not None
+        )
+
+    def _is_unlisted_name(self, token: _Token) -> bool:
+        """A name, and not one the facts or a cited title hold.
+
+        A word with a non-ASCII letter is always a name. Otherwise a word is a
+        name when any of its letters is upper case; a word whose first letter
+        is its only capital is exempt at the start of a sentence.
+        """
+        word = token.text
+        if not _has_non_ascii_letter(word):
+            if not any(ch.isupper() for ch in word) or _I_FORM.fullmatch(word):
+                return False
+            sentence_case = word[0].isupper() and not any(ch.isupper() for ch in word[1:])
+            if sentence_case and (
+                token.start == self.first_start or self._starts_sentence(token.start)
+            ):
+                return False
+        return _POSSESSIVE.sub("", word).casefold() not in self.name_words
+
+    def _starts_sentence(self, start: int) -> bool:
+        before = self.text[:start]
+        return bool(_AFTER_SENTENCE_END.search(before)) and not _NOT_SENTENCE_END.search(before)
+
+    # --- counts ---
+
+    def _counts(self) -> None:
+        for cite in self.cites:
+            if cite.fact.kind not in ("total", "count"):
+                continue
+            number = cast(Decimal, _num(cite.fact.value))  # shape made it a number
+            if self.form_words is not None and number == 0:
+                continue  # the word-search form is checked by the none rule
+            result = cite.rows_result
+            places = [
+                i
+                for i, token in enumerate(self.tokens)
+                if not self._in_project_word(token) and _renders(self.tokens, i, number)
+            ]
+            # "No review is closed" and "no reviews are closed" both name 0.
+            nouns = (
+                [_row_noun(result, False), _row_noun(result, True)]
+                if number == 0
+                else [_row_noun(result, number != 1)]
+            )
+            named = all(
+                any(noun and _noun_after(self.tokens, i, noun) for noun in nouns) for i in places
+            )
+            if not (places and named):
+                self.add("count_noun", cite.position)
+            uncompared = result is not None and _truthy(result.get("not_compared"))
+            if uncompared and not any(self._at_least_before(i) for i in places):
+                self.add("at_least", cite.position)
+
+    def _at_least_before(self, index: int) -> bool:
+        before = [token.text.casefold() for token in self.tokens[max(index - 2, 0) : index]]
+        return before == ["at", "least"]
+
+    # --- none ---
+
+    def _none_triggered(self) -> bool:
+        """A word that claims none. The exact word-search form is checked by the caller."""
+        for match in _NONE.finditer(self.text):
+            ends_in_no = match.group().casefold().endswith("no")
+            if ends_in_no and _NO_EXCEPTION_AFTER.match(self.text[match.end() :]):
+                continue
+            return True
+        return False
+
+    def _none(self) -> None:
+        zeros = [
+            cite
+            for cite in self.cites
+            if cite.fact.kind == "total"
+            and cite.rows_result is not None
+            and _num(cite.fact.value) == 0
+        ]
+        searches = [cite for cite in zeros if _search_text(cite.args) is not None]
+        filtered = any(_filtered_zero(cite) for cite in zeros)
+        claimed = (self.none_claimed and not filtered) or self.form_words is not None
+        if claimed and not searches:
+            self.add("none_unsupported")
+        # After a word search, the form is the only wording, with its own words.
+        if any(self.form_words != _search_text(cite.args) for cite in searches):
+            self.add("word_search_none")
+
+    # --- order ---
+
+    def _order_claimed(self, pattern: re.Pattern[str]) -> bool:
+        """An order word of ``pattern``: never the "least" of "at least", nor the
+        "next" of a relative time such as "next week"."""
+        for match in pattern.finditer(self.text):
+            in_time = any(m.start() <= match.start() < m.end() for m in self.time_matches)
+            at_least = match.group().casefold() == "least" and _AT_BEFORE.search(
+                self.text[: match.start()]
+            )
+            if not (in_time or at_least):
+                return True
+        return False
+
+    def _superlatives(self) -> None:
+        claims = ((False, self.ascending), (True, self.descending), (None, self.either_way))
+        for descending, claimed in claims:
+            if claimed and not any(_first_of_sort(cite, descending) for cite in self.cites):
+                self.add("superlative_unsupported")
+
+    # --- time relative to the clock ---
+
+    def _relative_time(self) -> None:
+        claims = {_TIME_CLAIMS[_norm(m.group())] for m in self.time_matches}
+        if not claims:
+            return
+        dated = self._dates()
+        # Each claim has a date that fits it, and every listed date fits a claim.
+        each_met = all(any(_fits(*claim, *pair) for pair in dated) for claim in claims)
+        all_fit = all(any(_fits(*claim, *pair) for claim in claims) for pair in dated)
+        vague = any(kind == "vague" for kind, _ in claims)
+        if vague or not (each_met and all_fit):
+            self.add("relative_day")
+
+    def _dates(self) -> list[tuple[date | None, date]]:
+        """The listed dates a relative time must fit, each with its read's today.
+
+        When the statement cites a cell, only the dates in cited row values
+        count: a cited clock says what today is, not that a row is due
+        today. Clock dates count only when no cell is cited.
+        """
+        dated: list[tuple[date | None, date]] = []
+        kind = "cell" if self.cell_cited else "clock"
+        for cite in self.cites:
+            if cite.fact.kind != kind:
+                continue
+            today = _clock_today(cite.result)
+            for text in _strings(cite.fact.value):
+                for match in _ISO_DATE.finditer(text):
+                    day = _parse_date(match.group())
+                    if day is not None:
+                        dated.append((today, day))
+        return dated
+
+    # --- left-out numbers ---
+
+    def _left_out(self) -> None:
+        marked = any(
+            LEFT_OUT_MARKER in text for cite in self.cites for text in cite.stored_strings()
+        )
+        if marked and (
+            _LEFT_OUT_SAID.search(self.text) is None or _LONG_DIGIT_RUN.search(self.text)
+        ):
+            self.add("left_out_number")
+
+    # --- every row ---
+
+    def _incomplete(self) -> None:
+        """A universal word about a read that did not give every row, with no total of 0."""
+        if not self.universal or self.zero_total:
+            return
+        if any(
+            cite.rows_result is not None and cite.rows_result.get("complete") is not True
+            for cite in self.cites
+        ):
+            self.add("incomplete_read")
+
+    # --- projects ---
+
+    def _projects(self) -> None:
+        declared = self.statement.project
+        projects = self.context.projects
+        if declared is not None and declared not in {project.id for project in projects}:
+            self.add("unknown_project")
+        # A statement that declares no project but says "it" or "they" after one
+        # that did is about that project, for the scope rules.
+        carried = self.inherited if _PRONOUN.search(self.text) else None
+        effective = declared if declared is not None else carried
+        wrong = unfiltered = False
+        for group in self._rows_groups():
+            scope, detail = _scope(group[0].rows_result)
+            if scope == "none":
+                wrong |= effective is not None or self.generic
+            elif effective is None:
+                continue  # every other scope allows a statement about no project
+            elif scope == "one":
+                wrong |= not (_known_project(detail) and detail == effective)
+            elif scope == "column":
+                wrong |= any(
+                    cite.fact.kind == "cell" and not _row_names(cite.row, detail, effective)
+                    for cite in group
+                )
+                unfiltered |= self._rests_on_totals(group) and not (
+                    _filtered_to(group[0].args, detail, effective)
+                    or _counted_for(group, detail, effective)
+                )
+            elif scope == "mixed":
+                # No total or count, since no column says which rows are the
+                # project's; and every cited row names the project itself.
+                cells = [cite for cite in group if cite.fact.kind == "cell"]
+                named_rows = {c.fact.row for c in cells if self._holds_project(c, effective)}
+                wrong |= (
+                    not cells
+                    or any(cite.fact.kind in ("total", "count") for cite in group)
+                    or any(cite.fact.row not in named_rows for cite in cells)
+                )
+            else:
+                wrong = True  # an odd ``about`` can't be matched to a project
+        if wrong:
+            self.add("wrong_project")
+        if unfiltered:
+            self.add("project_total_unfiltered")
+        named = list(self.mentioned)
+        unresolved = False
+        if self.generic:
+            hint = self.context.station_hint
+            owners = [p.id for p in projects if hint is not None and hint in p.stations]
+            if len(owners) == 1:
+                named.extend(owners)
+            else:
+                unresolved = True
+        if any(project != declared for project in named):
+            self.add("project_mention")
+        if unresolved:
+            self.add("unresolved_generic")
+
+    def _rows_groups(self) -> list[list[_Cite]]:
+        """The cites of each cited ``rows`` read, in first-cited order."""
+        groups: dict[str, list[_Cite]] = {}
+        for cite in self.cites:
+            if cite.rows_result is not None:
+                groups.setdefault(cite.fact.read, []).append(cite)
+        return list(groups.values())
+
+    def _rests_on_totals(self, group: list[_Cite]) -> bool:
+        """The statement rests on this read's total, a count, "none" or an order."""
+        claims = (
+            self.none_claimed
+            or self.form_words is not None
+            or self.ascending
+            or self.descending
+            or self.either_way
+        )
+        return claims or any(cite.fact.kind in ("total", "count") for cite in group)
+
+    def _holds_project(self, cite: _Cite, project_id: str) -> bool:
+        """The cited cell names the project, after the longest-match resolution."""
+        projects = self.context.projects
+        return any(
+            owner == project_id
+            for text in cite.stored_strings()
+            for _, _, owner in _resolve(_project_hits(_dashes(_nfkc(text)), projects))
+        )
+
+
+# --- rule helpers ------------------------------------------------------------------
+
+
+def _row_noun(result: Mapping[str, Any] | None, many: bool) -> tuple[str, ...]:
+    """The table's ``row_is`` word (§5.1), as lower-case words, or () when unusable."""
+    row_is = result.get("row_is") if result is not None else None
+    noun = row_is.get("many" if many else "one") if isinstance(row_is, Mapping) else None
+    return _words(noun) if isinstance(noun, str) else ()
+
+
+def _has_where(args: Mapping[str, Any]) -> bool:
+    where = args.get("where")
+    return isinstance(where, (list, tuple)) and len(where) > 0
+
+
+def _filtered_zero(cite: _Cite) -> bool:
+    """A total of 0 that can say "none": filtered by a column, every row compared."""
+    result = cite.rows_result
+    return (
+        result is not None
+        and _has_where(cite.args)
+        and not _truthy(result.get("not_compared"))
+        and not _truthy(result.get("empty_columns"))
+    )
+
+
+def _search_text(args: Mapping[str, Any]) -> str | None:
+    """The normalised ``text`` argument of a read that searched by words alone."""
+    text = args.get("text")
+    if _has_where(args) or not isinstance(text, str) or not text.strip():
+        return None
+    return _norm(text)
+
+
+def _first_of_sort(cite: _Cite, descending: bool | None) -> bool:
+    """The cite is a cell in the first row of a read sorted by its column.
+
+    ``descending`` names the direction; None takes either.
+    """
+    result = cite.rows_result
+    if cite.fact.kind != "cell" or result is None or _truthy(result.get("not_ordered")):
+        return False
+    sort = cite.args.get("sort")
+    if not (isinstance(sort, (list, tuple)) and sort and isinstance(sort[0], str)):
+        return False
+    key = sort[0]
+    sorted_down = key.startswith("-")
+    column = key[1:] if sorted_down else key
+    rows = result.get("rows")
+    return (
+        (descending is None or sorted_down == descending)
+        and column == cite.fact.column
+        and isinstance(rows, (list, tuple))
+        and len(rows) > 0
+        and isinstance(rows[0], Mapping)
+        and rows[0].get("ref") == cite.fact.row
+    )
+
+
+def _scope(result: Mapping[str, Any] | None) -> tuple[str | None, Any]:
+    """A table's ``about`` (§5.2): its scope and its project or column, or (None, None)."""
+    about = result.get("about") if result is not None else None
+    if not isinstance(about, Mapping):
+        return None, None
+    scope = about.get("scope")
+    if scope == "one":
+        return "one", about.get("project")
+    if scope == "column":
+        column = about.get("column")
+        return ("column", column) if isinstance(column, str) else (None, None)
+    if scope in ("mixed", "none"):
+        return scope, None
+    return None, None
+
+
+def _row_names(row: Mapping[str, Any] | None, column: str, project: str) -> bool:
+    value = row.get(column) if row is not None else None
+    return _known_project(value) and value == project
+
+
+def _filtered_to(args: Mapping[str, Any], column: str, project: str) -> bool:
+    where = args.get("where")
+    return isinstance(where, (list, tuple)) and any(
+        isinstance(item, Mapping)
+        and item.get("field") == column
+        and item.get("op") == "="
+        and item.get("value") == project
+        for item in where
+    )
+
+
+def _counted_for(group: list[_Cite], column: str, project: str) -> bool:
+    """The ``count_by`` route: counted by the project column, and every number
+    cited from that read is the declared project's own count. The read's
+    total, or another project's count, is not about that project."""
+    tallies = [cite.fact for cite in group if cite.fact.kind in ("total", "count")]
+    return (
+        group[0].args.get("count_by") == column
+        and len(tallies) > 0
+        and all(fact.kind == "count" and fact.key == project for fact in tallies)
+    )
