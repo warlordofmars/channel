@@ -21,29 +21,71 @@ answers of contract §4 and the table facts of §5
   statement and fact positions. Its message is a fixed sentence built
   from those alone. It never holds a column name, a value, a title, a
   project, or any text from the submission or the reads, so it is safe to
-  hand back to the model for its one retry.
+  hand back to the model for its one retry. The one addition: a ``shape``
+  reason for characters off the allowlist names up to four of them by
+  code point, written U+XXXX, never as the characters themselves.
 - **The rules lean toward refusing.** A false refusal costs the model its
   retry. A false accept shows the person a claim nobody checked.
 
 How the text is read:
 
 - **Characters are allowlisted.** A statement may hold printable ASCII, the
-  typographic marks ‘ ’ “ ” – — … and the no-break space, letters,
-  combining marks inside a word, and decimal digits. Anything else is
-  ``shape``: emoji, symbols, full-width punctuation, control, format,
-  surrogate, private-use and unassigned code points, and the
+  typographic marks ‘ ’ “ ” – — …, the no-break space and the degree sign
+  °, letters, combining marks inside a word, and decimal digits. Anything
+  else is ``shape``: emoji, other symbols, full-width punctuation, control,
+  format, surrogate, private-use and unassigned code points, and the
   default-ignorable fillers and variation selectors.
+- **A degree sign may carry its unit.** A capital C or F right after it,
+  or one space on ("58.9°F", "58.9° C"), is a unit and not a name. The
+  number before it is still a number that must be listed.
 - **The rules run on an NFKC copy** with every dash as "-", so full-width
   and maths-alphabet letters read as the words they look like.
 - **A word with a non-ASCII letter is a name.** It must be in a listed text
-  value or a cited read's title, so a look-alike ("nо" with a Cyrillic о)
-  never passes as the word it imitates.
+  value, a cited read's title or a cited read's column names (below), so a
+  look-alike ("nо" with a Cyrillic о) never passes as the word it imitates.
+- **A few abbreviations are never names**: ETA, ID, OK, UTC and GMT, in
+  exactly that case ("Eta" is still a name). AM and PM are not among them:
+  after a time the time rule reads them, so "9:30 PM" must be a listed
+  time, and alone they are names unless a listed value holds them. UTC
+  and GMT, in any case and with or without a possessive ("UTC's"), name a
+  time zone, so each needs a listed time at offset zero (Z, +00:00 or
+  -00:00) or a listed value holding the word, and is otherwise
+  ``unlisted_date``: home time is not UTC.
+- **A cited read's column names are listed names, where its answer bears
+  them out.** For the name rule only, the words of each column name of a
+  ``rows`` read the statement cites are listed: the keys of the rows it
+  gave, the ``columns`` its answer names, its ``as_of_column``, and a cited
+  cell's own column when the cell holds the value cited. The model chose
+  the read's arguments, so a column they name (``columns``, a ``where``
+  field, ``sort`` without its "-", ``count_by``) counts only when a
+  returned row holds it or the answer names it. One exception: when the
+  read gave no rows, a column it filtered, sorted or counted by also counts
+  when it searched rows (``searched`` over 0) and calls that column neither
+  empty nor blank. §4.2 has ``empty_columns`` name every filtered, sorted
+  or counted column that no row holds anything in, judged over the table
+  (the none rule reads it so too, or no filtered total of 0 could ever say
+  none), and a column the partner does not have holds nothing in any row.
+  So "No day is logged in kWh" passes from a read filtered on ``kwh`` that
+  gave no rows. A name is split on "_", "-", "." and camel case and
+  case-folded, and two neighbouring camel-case pieces also count as one,
+  so ``kwh``, ``power_kwh`` and ``PowerKWh`` all list "kWh". A column name
+  admits only its own words, and only as names: never a number, an amount
+  ("half", "thousands"), a date, a month or a weekday, and nothing is
+  taken from ``about`` or a description. A column of a read the statement
+  does not cite lists nothing.
 - **Claims of none and of every row need the same support**: "none" words,
   the universal words (all, every, each, both, neither, "none of", "any
   of") and any cited total or count of 0 all need a total of 0 from a read
   filtered by a column, with nothing uncompared and no empty column. The
   honest way to say "every review is open" is "No review is closed",
   citing a total of 0 from a read filtered on status = closed.
+- **"No" that answers the question gives no count.** "No" starting a
+  sentence with a mark right after it ("No, there are none", "No. There
+  are none", or a dash set off by spaces: "No - there are none"; never a
+  hyphen, as in "No-shows") is not a place that gives a count of 0, so only the "no
+  orders" after it must name the rows. It is still a claim of none. After
+  it, as after any sentence end, the next word starts a sentence; "No."
+  anywhere else is the abbreviation ("No. 4").
 - **A listed date may be written out.** Every ISO date in a listed value
   (a timestamp's too) lists its written forms: its month, full or short,
   and its day with no leading zero and an optional ordinal, in either
@@ -85,7 +127,26 @@ Known gaps, left to CH-6's test set:
 - a weekday apart from its date ("2027-01-04, which is a Tuesday"), after
   it outside parentheses ("2027-01-04 Tuesday"), beside a date written
   with slashes, or beside a yearless date that names no one listed date:
-  none is paired, so the calendar can't check it.
+  none is paired, so the calendar can't check it;
+- the no-rows exception for a filtered, sorted or counted column rests on
+  the partner calling every such column no row holds anything in empty,
+  as §4.2 says it does: a partner that left one out would let a made-up
+  column name pass as a name there;
+- a column's words, like a listed value's, pass as names anywhere in the
+  statement, not only where they name the column;
+- UTC or GMT beside a time is checked only against whether some listed
+  time is at offset zero, not the one beside it;
+- am or pm in lower case apart from a time ("in the pm"): a lower-case
+  word is never a name, so it claims a half of the day that no listed time
+  checks.
+
+Known right answers refused, by design:
+
+- a statement that restates a read's filter value or threshold: no filter
+  value of any kind is ever listed, since the model chose it, so "225 days
+  used more than 20 kWh" (filtered on ``kwh > 20``) and "There are no
+  orders from Zed Quill" (filtered on that customer) are both refused. Say
+  the number from a value the statement cites instead, or leave it out.
 
 Every word list here is Channel's own (contract §3: Channel keeps its own
 list of the general words), and lives in this module.
@@ -109,6 +170,9 @@ MAX_STATEMENTS = 8
 MAX_FACTS = 16
 MAX_TEXT_CHARS = 400
 MAX_REASONS = 12
+# The most characters outside the allowlist a shape reason names. It keeps one
+# more, so its message can say there are others.
+MAX_SHOWN_CHARACTERS = 4
 # The most nodes one walk of a value or a cell visits. A JSON node takes at
 # least one byte, so a tool answer within §4.4's 22,528 bytes can never
 # reach it. It bounds a pathological value, and a cyclic one, which no JSON
@@ -468,6 +532,19 @@ MONTH_NUMBERS: Mapping[str, int] = MappingProxyType(
         "dec": 12,
     }
 )
+# Channel owns this list: all-capital abbreviations that are never names, in
+# exactly this case ("Eta" is still a name). UTC and GMT also name a time
+# zone, so they are checked as one (ZONE_WORDS) before they could be names.
+# AM and PM are not here: after a time the time rule reads them, and alone
+# they are names.
+ABBREVIATIONS = frozenset({"ETA", "ID", "OK", "UTC", "GMT"})
+# Channel owns this list: time zones a statement may name, in any case. Each
+# claims a time at offset zero, so it needs a listed time there, or a listed
+# value holding the word.
+ZONE_WORDS = ("utc", "gmt")
+# Channel owns this list: the units a degree sign may carry, right after it
+# or one space on ("58.9°F", "58.9° C"). Anywhere else they are names.
+DEGREE_UNITS = ("C", "F")
 # Channel owns this list: abbreviations whose dot does not end a sentence.
 NOT_SENTENCE_ENDS = ("e.g.", "i.e.", "etc.", "vs.", "approx.", "Mr.", "Ms.", "Mrs.", "Dr.", "No.")
 # Channel owns this list: pronouns that carry an earlier statement's project.
@@ -539,9 +616,9 @@ OFFER_VERBS = (
     "list",
 )
 
-# Channel owns this list: the non-ASCII marks a statement may use. The
-# no-break space reads as a space.
-TYPOGRAPHIC_MARKS = "\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a0"
+# Channel owns this list: the non-ASCII marks a statement may use, the degree
+# sign among them. The no-break space reads as a space.
+TYPOGRAPHIC_MARKS = "\u2018\u2019\u201c\u201d\u2013\u2014\u2026\u00a0\u00b0"
 # Channel owns this list: default-ignorable code points refused outright,
 # letters and marks among them (fillers, variation selectors, tags).
 DEFAULT_IGNORABLE = (
@@ -801,6 +878,11 @@ _OFFER = re.compile(
     re.IGNORECASE,
 )
 _LEFT_OUT_SAID = re.compile(r"left\s+out", re.IGNORECASE)
+# A mark right after "No" that answers the question: "No, there are none". A
+# dash counts only set off by whitespace ("No - there"), never as a hyphen.
+_ANSWER_MARK = re.compile(r"\s*[,.;:!?]|\s+-(?=\s)")
+# A listed time at offset zero, which a zone word may name.
+_ZERO_OFFSETS = ("Z", "+00:00", "-00:00")
 _LONG_DIGIT_RUN = re.compile(r"\d(?:[\s.()+\-]*\d){6,}")
 
 _WORD_NUMBERS: Mapping[str, int] = MappingProxyType(
@@ -864,22 +946,44 @@ class Statement:
 
 @dataclass(frozen=True)
 class Reason:
-    """Why an answer was refused: a code and 1-based positions (None when not applicable)."""
+    """Why an answer was refused: a code and 1-based positions (None when not applicable).
+
+    ``characters`` is set only on a ``shape`` reason whose text holds
+    characters outside the allowlist: their code points, each once, in the
+    order they come, at most MAX_SHOWN_CHARACTERS + 1 of them.
+    """
 
     code: str
     statement: int | None
     fact: int | None
+    characters: tuple[int, ...] = ()
 
     @property
     def message(self) -> str:
-        """A fixed sentence in Channel's wording, built from the code and positions only."""
+        """A fixed sentence in Channel's wording, built from the code and positions only,
+        and the code points of a shape reason's odd characters, written U+XXXX."""
         if self.statement is None:
             subject = "The answer"
         elif self.fact is None:
             subject = f"Statement {self.statement}"
         else:
             subject = f"Statement {self.statement}, fact {self.fact}"
+        if self.code == "shape" and self.characters:
+            return f"{subject} {_odd_characters(self.characters)} {_SHAPE_RULES}"
         return f"{subject} {_SENTENCES.get(self.code, _UNKNOWN_SENTENCE)}"
+
+
+def _odd_characters(characters: tuple[int, ...]) -> str:
+    """The shape sentence's opening for characters outside the allowlist.
+
+    Only code points, never the characters: one could be anything.
+    """
+    shown = ", ".join(f"U+{code:04X}" for code in characters[:MAX_SHOWN_CHARACTERS])
+    more = " and others" if len(characters) > MAX_SHOWN_CHARACTERS else ""
+    return (
+        "is not in the required shape: it holds a character outside what an answer may "
+        f"hold ({shown}{more}). Write it another way, or leave it out."
+    )
 
 
 @dataclass(frozen=True)
@@ -891,18 +995,20 @@ class CheckResult:
     statements: tuple[Statement, ...]
 
 
+# What a statement must be: the end of every shape sentence.
+_SHAPE_RULES = (
+    "Send 1 to 8 statements. Each needs one line of plain text of at most 400 characters "
+    "(letters, digits, ASCII punctuation, curly quotes, dashes, the ellipsis and the "
+    "degree sign only), a declared project (an id or null) and 1 to 16 facts. Each fact "
+    "names a read like r1 and a kind: cell (row, column, value), total (value), count "
+    "(key, value) or clock (field now, today or weekday, and value)."
+)
 # Each sentence follows "The answer", "Statement N" or "Statement N, fact M".
-# None of them may ever interpolate anything but those positions.
+# None of them may ever interpolate anything but those positions (a shape
+# reason's code points aside, see Reason.message).
 _SENTENCES: Mapping[str, str] = MappingProxyType(
     {
-        "shape": (
-            "is not in the required shape. Send 1 to 8 statements. Each needs one line of "
-            "plain text of at most 400 characters (letters, digits, ASCII punctuation and "
-            "curly quotes, dashes and the ellipsis only), a declared project (an id or "
-            "null) and 1 to 16 facts. Each fact names a read like r1 and a kind: cell (row, "
-            "column, value), total (value), count (key, value) or clock (field now, today "
-            "or weekday, and value)."
-        ),
+        "shape": "is not in the required shape. " + _SHAPE_RULES,
         "web_address": "contains a web address or an email address. Remove it.",
         "markup": "contains markup. Write plain text only.",
         "unknown_read": "cites a read this question did not make. Cite only this question's reads.",
@@ -922,9 +1028,9 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
         ),
         "unlisted_quote": "quotes words that are not part of any text value its facts list.",
         "count_noun": (
-            "is a count, but not every place that gives that number is followed, within two "
-            "words, by the table's own word for its rows. A count may only be named for what "
-            "the table's rows are."
+            "is a count, but not every place that gives that number (for 0, the words no, "
+            "zero and none too) is followed, within two words, by the table's own word for "
+            "its rows. A count may only be named for what the table's rows are."
         ),
         "at_least": (
             "is a count from a read that could not compare every row. Put the words at least "
@@ -1058,6 +1164,7 @@ class _Listing:
     words: frozenset[str]  # whole words, NFKC and case-folded
     weekdays: frozenset[str]  # the short weekdays its dates carry (§4.2), where right
     dates: frozenset[date]  # every calendar date it holds, timestamps' included
+    zero_offset: bool  # it holds a time at offset zero (Z, +00:00 or -00:00)
 
 
 @dataclass(frozen=True)
@@ -1066,12 +1173,22 @@ class _Context:
     projects: tuple[Project, ...]
     station_hint: str | None
     listings: dict[str, _Listing] = dataclasses.field(default_factory=dict)
+    columns: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
 
     def listing(self, text: str) -> _Listing:
         """``text`` read once per check, however many facts list it."""
         found = self.listings.get(text)
         if found is None:
             found = self.listings[text] = _listing(text)
+        return found
+
+    def columns_of(
+        self, read: str, args: Mapping[str, Any], result: Mapping[str, Any]
+    ) -> frozenset[str]:
+        """A cited ``rows`` read's column words (:func:`_columns`), once per check."""
+        found = self.columns.get(read)
+        if found is None:
+            found = self.columns[read] = _columns(args, result)
         return found
 
 
@@ -1086,9 +1203,13 @@ def _parse_statement(raw: Any, position: int) -> tuple[Statement | None, list[Re
     facts: Any = raw.get("facts")
     project: Any = raw.get("project", 0)  # 0: absent, which is not a string or null
     shape: list[Reason] = []
+    odd = _outside_allowlist(text) if isinstance(text, str) else ()
+    text_ok = (
+        isinstance(text, str) and len(text) <= MAX_TEXT_CHARS and text.strip() != "" and not odd
+    )
     facts_ok = isinstance(facts, (list, tuple)) and 1 <= len(facts) <= MAX_FACTS
-    if not (_is_text(text) and (project is None or isinstance(project, str)) and facts_ok):
-        shape.append(Reason("shape", position, None))
+    if not (text_ok and (project is None or isinstance(project, str)) and facts_ok):
+        shape.append(Reason("shape", position, None, odd))
     parsed: list[Fact] = []
     if facts_ok:
         for index, raw_fact in enumerate(facts, start=1):
@@ -1102,37 +1223,39 @@ def _parse_statement(raw: Any, position: int) -> tuple[Statement | None, list[Re
     return Statement(text=text, project=project, facts=tuple(parsed)), []
 
 
-def _is_text(value: Any) -> bool:
-    return (
-        isinstance(value, str)
-        and len(value) <= MAX_TEXT_CHARS
-        and value.strip() != ""
-        and _allowed_characters(value)
-    )
-
-
-def _allowed_characters(text: str) -> bool:
-    """Every character is on the allowlist (see the module docstring).
+def _outside_allowlist(text: str) -> tuple[int, ...]:
+    """The code points in ``text`` that are off the allowlist (see the module
+    docstring): each once, in the order they come, and at most
+    MAX_SHOWN_CHARACTERS + 1, where the scan stops.
 
     Control, format, surrogate, private-use and unassigned characters are
-    none of the allowed kinds, so they are refused too.
+    none of the allowed kinds, so they are found too.
     """
+    found: list[int] = []
     in_word = False
     for ch in text:
         code = ord(ch)
         if any(low <= code <= high for low, high in DEFAULT_IGNORABLE):
-            return False
-        if 0x20 <= code <= 0x7E:
+            allowed = False
+        elif 0x20 <= code <= 0x7E:
+            allowed = True
             in_word = ch.isalnum()
         elif ch in TYPOGRAPHIC_MARKS:
+            allowed = True
             in_word = False
         else:
             category = unicodedata.category(ch)
-            if category[0] == "L" or category == "Nd":
-                in_word = True
-            elif not (category in ("Mn", "Mc") and in_word):
-                return False  # a mark outside a word, or any other kind
-    return True
+            allowed = category[0] == "L" or category == "Nd"
+            # A mark is allowed only inside a word.
+            allowed = allowed or (category in ("Mn", "Mc") and in_word)
+            in_word = allowed
+        if not allowed:
+            in_word = False
+            if code not in found:
+                found.append(code)
+                if len(found) > MAX_SHOWN_CHARACTERS:
+                    break
+    return tuple(found)
 
 
 def _parse_fact(raw: Any) -> Fact | None:
@@ -1469,6 +1592,7 @@ def _listing(text: str) -> _Listing:
     tokens = _tokens(dashed)
     numbers: set[Decimal] = set()
     times: set[_TimeValue] = set()
+    zero_offset = False
     for index, token in enumerate(tokens):
         number = _token_number(tokens, index)
         if number is not None:
@@ -1479,6 +1603,7 @@ def _listing(text: str) -> _Listing:
         if clock is not None:
             hour, minute, second = clock.groups()
             times.add((int(hour), int(minute), int(second) if second else None))
+            zero_offset = zero_offset or token.text.endswith(_ZERO_OFFSETS)
         elif token.kind == "time":
             time, _ = _time_value(token, dashed)
             if time is not None:
@@ -1505,6 +1630,7 @@ def _listing(text: str) -> _Listing:
             for match in _ISO_DATE.finditer(dashed)
             if (day := _parse_date(match.group())) is not None
         ),
+        zero_offset=zero_offset,
     )
 
 
@@ -1613,6 +1739,104 @@ def _fits(kind: str, offset: int, today: date | None, day: date) -> bool:
     if kind == "week":  # the Monday of each date's ISO week, as an ordinal: no overflow
         return day.toordinal() - day.weekday() == today.toordinal() - today.weekday() + offset
     return day < today  # past due
+
+
+# --- what a cited read's columns and filters list ----------------------------------
+
+
+def _columns(args: Mapping[str, Any], result: Mapping[str, Any]) -> frozenset[str]:
+    """The words a cited ``rows`` read's column names list, for the name rule only."""
+    words: set[str] = set()
+    for name in set(_column_names(args, result)):
+        words.update(_column_words(name))
+    return frozenset(words)
+
+
+def _column_names(args: Mapping[str, Any], result: Mapping[str, Any]) -> list[str]:
+    """The read's column names, each borne out by its answer.
+
+    Its answer's own: the keys of the rows it gave, the ``columns`` it names
+    and its ``as_of_column``. A column its arguments name (asked for,
+    filtered, sorted or counted by) only when a returned row holds it or
+    the answer names it. When it gave no rows, a column it filtered, sorted
+    or counted by also counts when it searched rows and does not call that
+    column empty or blank: §4.2 has it name in ``empty_columns`` every such
+    column that no row holds anything in, and a column it does not have
+    holds nothing in any row.
+    """
+    rows = _as_list(result.get("rows"))
+    mappings = [row for row in rows if isinstance(row, Mapping)]
+    own = set(_texts_in(result.get("columns")))
+    as_of = result.get("as_of_column")
+    if isinstance(as_of, str):
+        own.add(as_of)
+    names = [key for row in mappings for key in row if isinstance(key, str) and key != "ref"]
+    names.extend(own)
+    fields = [
+        *_texts_in(
+            [item.get("field") for item in _as_list(args.get("where")) if isinstance(item, Mapping)]
+        ),
+        *(key.removeprefix("-") for key in _texts_in(args.get("sort"))),
+        *_texts_in([args.get("count_by")]),
+    ]
+    held = _paths(mappings)
+    asked = dict.fromkeys([*_texts_in(args.get("columns")), *fields])
+    names.extend(name for name in asked if name in own or name in held)
+    searched = _num(result.get("searched"))
+    if not rows and searched is not None and searched > 0:
+        nothing = {*_texts_in(result.get("blank_columns")), *_texts_in(result.get("empty_columns"))}
+        names.extend(name for name in fields if name not in nothing)
+    return names
+
+
+def _paths(rows: list[Mapping[str, Any]]) -> set[str]:
+    """Every column the rows hold, dotted when nested ("data", "data.name"),
+    through lists too, as :func:`_reach` reads them. At most MAX_WALK_NODES."""
+    found: set[str] = set()
+    stack: list[tuple[str, Any]] = [("", row) for row in rows]
+    visited = 0
+    while stack and visited < MAX_WALK_NODES:
+        visited += 1
+        prefix, node = stack.pop()
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                if isinstance(key, str):
+                    path = f"{prefix}.{key}" if prefix else key
+                    found.add(path)
+                    stack.append((path, value))
+        elif isinstance(node, (list, tuple)):
+            stack.extend((prefix, item) for item in node)
+    return found
+
+
+def _texts_in(value: Any) -> list[str]:
+    return [item for item in _as_list(value) if isinstance(item, str)]
+
+
+def _column_words(name: str) -> set[str]:
+    """The words a column name lists, case-folded: its parts between "_", "-", "."
+    and spaces, each part's camel-case pieces, and each two neighbouring pieces
+    as one ("PowerKWh" lists "powerkwh", "power", "k", "wh" and "kwh")."""
+    text = _dashes(_nfkc(name))
+    words = set(_WORD_RE.findall(text.casefold()))
+    for part in _WORD_RE.findall(text):
+        pieces = _WORD_RE.findall(_camel_parts(part).casefold())
+        words.update(pieces)
+        words.update(first + second for first, second in zip(pieces, pieces[1:], strict=False))
+    return words
+
+
+def _camel_parts(word: str) -> str:
+    """``word`` with a space at each camel-case boundary: "powerKwh" is "power Kwh",
+    "kWh" is "k Wh" and "HTTPCalls" is "HTTP Calls". One pass: linear."""
+    out: list[str] = []
+    for index, ch in enumerate(word):
+        if index and ch.isupper():
+            after = word[index + 1 : index + 2]
+            if not word[index - 1].isupper() or after.islower():
+                out.append(" ")
+        out.append(ch)
+    return "".join(out)
 
 
 # --- projects ----------------------------------------------------------------------
@@ -1856,12 +2080,22 @@ class _StatementCheck:
         self.listed_times = self.listing.times
         self.listed_words = self.listing.words
         self.listed_weekdays = self.listing.weekdays
-        # Names may also come from a cited read's title.
+        # Names may also come from a cited read's title, and a cited rows read's
+        # column names: those its answer bears out (see _column_names), and a
+        # cited cell's own (a nested one's parts too) when the cell holds the
+        # value cited.
         self.name_words = set(self.listed_words)
         for cite in self.cites:
             title = cite.result.get("title") if cite.result is not None else None
             if isinstance(title, str):
                 self.name_words.update(self.context.listing(title).words)
+            column = cite.fact.column
+            if column and cite.rows_result and cite.problem is None and cite.fact.value is not None:
+                self.name_words.update(_column_words(column))
+        cited = {cite.fact.read: cite for cite in self.cites if cite.rows_result is not None}
+        for read, cite in cited.items():
+            result = cast(Mapping[str, Any], cite.rows_result)
+            self.name_words.update(self.context.columns_of(read, cite.args, result))
         # The clock's weekday counts only when no cell is cited (see _dates).
         self.clock_weekdays = {
             str(cite.fact.value).casefold()[:3]
@@ -1933,6 +2167,11 @@ class _StatementCheck:
             or self._is_magnitude(index)
         ):
             return None if self._listed_word(token.text) else "unlisted_number"
+        zone = _POSSESSIVE.sub("", folded)
+        if zone in ZONE_WORDS:
+            # A time zone ("UTC's" too): it claims a time at offset zero.
+            listed = self.listing.zero_offset or zone in self.listed_words
+            return None if listed else "unlisted_date"
         if token.start in self.weekday_pairs:
             return None  # paired with its date: right says nothing new, wrong is its own rule
         weekday = self._weekday(token)
@@ -1941,6 +2180,8 @@ class _StatementCheck:
             return None if listed else "unlisted_name"
         if self._is_month(index):
             return None if folded in self.listed_words else "unlisted_date"
+        if token.text in DEGREE_UNITS and self._after_degree_sign(token.start):
+            return None  # a unit: "58.9°F"
         return "unlisted_name" if self._is_unlisted_name(token) else None
 
     def _time_listed(self, time: _TimeValue) -> bool:
@@ -1988,14 +2229,24 @@ class _StatementCheck:
             or _ASCII_DIGIT.search(token.text) is not None
         )
 
+    def _after_degree_sign(self, start: int) -> bool:
+        """A degree sign sits right before ``start``, or one space before it."""
+        return (
+            self.masked[start - 1 : start] == "\u00b0"
+            or self.masked[start - 2 : start] == "\u00b0 "
+        )
+
     def _is_unlisted_name(self, token: _Token) -> bool:
-        """A name, and not one the facts or a cited title hold.
+        """A name, and not one the facts, a cited title or a cited read's column names hold.
 
         A word with a non-ASCII letter is always a name. Otherwise a word is a
         name when any of its letters is upper case; a word whose first letter
-        is its only capital is exempt at the start of a sentence.
+        is its only capital is exempt at the start of a sentence, and a word
+        of ABBREVIATIONS, in that exact case, is never a name.
         """
         word = token.text
+        if _POSSESSIVE.sub("", word) in ABBREVIATIONS:
+            return False
         if not _has_non_ascii_letter(word):
             if not any(ch.isupper() for ch in word) or _I_FORM.fullmatch(word):
                 return False
@@ -2008,7 +2259,17 @@ class _StatementCheck:
 
     def _starts_sentence(self, start: int) -> bool:
         before = self.text[:start]
-        return bool(_AFTER_SENTENCE_END.search(before)) and not _NOT_SENTENCE_END.search(before)
+        if not _AFTER_SENTENCE_END.search(before):
+            return False
+        abbreviation = _NOT_SENTENCE_END.search(before)
+        if abbreviation is None:
+            return True
+        # "No." that answers the question ends its sentence ("No. There are
+        # none."); anywhere else it is the abbreviation ("No. 4").
+        at = abbreviation.start()
+        return abbreviation.group().casefold().startswith("no.") and (
+            at == self.first_start or bool(_AFTER_SENTENCE_END.search(self.text[:at]))
+        )
 
     # --- counts ---
 
@@ -2025,6 +2286,7 @@ class _StatementCheck:
                 for i, token in enumerate(self.tokens)
                 if not (self._in_project_word(token) or self._in_written_date(token))
                 and _renders(self.tokens, i, number)
+                and not self._answering_no(i)
             ]
             # "No review is closed" and "no reviews are closed" both name 0.
             nouns = (
@@ -2040,6 +2302,16 @@ class _StatementCheck:
             uncompared = result is not None and _truthy(result.get("not_compared"))
             if uncompared and not any(self._at_least_before(i) for i in places):
                 self.add("at_least", cite.position)
+
+    def _answering_no(self, index: int) -> bool:
+        """A "No" that answers the question ("No, there are none."): it starts a
+        sentence and a mark follows it, so it gives no count."""
+        token = self.tokens[index]
+        return (
+            token.text.casefold() == "no"
+            and (token.start == self.first_start or self._starts_sentence(token.start))
+            and _ANSWER_MARK.match(self.masked, token.end) is not None
+        )
 
     def _at_least_before(self, index: int) -> bool:
         before = [token.text.casefold() for token in self.tokens[max(index - 2, 0) : index]]

@@ -257,8 +257,11 @@ ENDED = "This question has ended."
 PASSED = "The answer passed the check. Nothing more is needed."
 REFUSED_ONCE = "The answer was refused, so nothing was shown. The reasons:"
 TRY_AGAIN = (
-    "You may read again, then call submit_answer once more. That is your last try. If "
-    "the reads can't support an answer, stop instead."
+    "You may read again, then call submit_answer once more. That is your last try. If a "
+    "reason asks for a read you have not made, such as a read filtered with where whose "
+    "total is 0, make that read before you submit again. The values you filter on are not "
+    "a source: take every number and name from a value you cite. If the reads can't "
+    "support an answer, stop instead."
 )
 REFUSED_TWICE = "The answer was refused again. The question ends without an answer."
 # Sent as the next message when the model's reply was cut off at its output cap.
