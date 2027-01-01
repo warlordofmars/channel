@@ -73,6 +73,36 @@ How the text is read:
   ("half", "thousands"), a date, a month or a weekday, and nothing is
   taken from ``about`` or a description. A column of a read the statement
   does not cite lists nothing.
+- **A cutoff the person's own question sets may be said back, in one
+  fixed wording only.** The wording is "<total> <row word> have <column>
+  <comparison> <limit>", case ignored, with an optional "At least" before
+  it and "No" (or "0") for a total of 0: "225 days have kwh more than 20."
+  It passes only when all of these hold:
+  - the statement cites one fact, the total of a ``rows`` read with
+    exactly one ``where`` filter and no word search;
+  - that filter compares a number with >, >=, < or <=;
+  - the wording names that filter's column (as written, or with "_", "-"
+    and "." as spaces), a phrase of CUTOFF_WORDS for its op, and its value;
+  - the column's name holds no word of CUTOFF_COLUMN_STOPS and no digit,
+    camel-case pieces included, so spelled out it can't turn the wording
+    around ("floor_no more than 20" would read as at most 20);
+  - the question sets the same op and value (any words of CUTOFF_WORDS
+    for that op, right before the number), with no unit (nothing after the
+    number but the end of the sentence) or a unit that is a whole part of
+    the column's name ("°f" counts as "f"; "Wh" is no part of "kWh"); a
+    number followed by anything else, or by "degrees", sets no cutoff;
+  - the question holds no word of CUTOFF_TURNS and no contraction ending
+    in "n't", with or without its apostrophe ("didnt").
+
+  Anywhere else, a number equal to a cutoff the question sets is
+  ``cutoff_form``, whose reason gives the wording, and never listed. Free
+  wording was tried twice and let false claims through each time (a
+  second cutoff said but never filtered, "in total" read as a sum, a
+  column whose name is an ordinary word, a unit no word of the column
+  bears, a clause saying the opposite), so none is allowed.
+- **"none of the" names the rows right after it.** "None" followed by
+  "of", one word of NONE_OF_DETERMINERS and the table's row word ("none
+  of the orders") names those rows, as "no orders" does.
 - **Claims of none and of every row need the same support**: "none" words,
   the universal words (all, every, each, both, neither, "none of", "any
   of") and any cited total or count of 0 all need a total of 0 from a read
@@ -145,8 +175,12 @@ Known right answers refused, by design:
 - a statement that restates a read's filter value or threshold: no filter
   value of any kind is ever listed, since the model chose it, so "225 days
   used more than 20 kWh" (filtered on ``kwh > 20``) and "There are no
-  orders from Zed Quill" (filtered on that customer) are both refused. Say
-  the number from a value the statement cites instead, or leave it out.
+  orders from Zed Quill" (filtered on that customer) are both refused. A
+  cutoff the person's question sets may be said back only in the one
+  fixed wording above ("225 days have kwh more than 20."). Otherwise say
+  the number from a value the statement cites, or leave it out;
+- "none of the other orders" and "none of the closed orders": only one
+  word may stand between "none of" and the rows it names.
 
 Every word list here is Channel's own (contract §3: Channel keeps its own
 list of the general words), and lives in this module.
@@ -157,7 +191,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -192,6 +226,7 @@ REASON_CODES = (
     "map_not_source",
     "fact_mismatch",
     "unlisted_number",
+    "cutoff_form",
     "unlisted_date",
     "unlisted_name",
     "unlisted_quote",
@@ -306,6 +341,83 @@ ORDINAL_WORDS: Mapping[str, int] = MappingProxyType(
 UNLISTABLE_NUMBER_WORDS = ("half", "majority", "minority", "double", "triple")
 # Channel owns this list: words that render a count of 0.
 ZERO_WORDS = ("no", "zero", "none")
+# Channel owns these lists: words right before a number that make it a
+# cutoff, by the ``where`` op each means, and words that make a question set
+# no cutoff at all ("no more than 20", "didn't go over 20"). A cutoff the
+# person's question sets may be said back only in one fixed wording (see the
+# module docstring).
+CUTOFF_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        "more than": ">",
+        "greater than": ">",
+        "over": ">",
+        "above": ">",
+        "at least": ">=",
+        "less than": "<",
+        "fewer than": "<",
+        "under": "<",
+        "below": "<",
+    }
+)
+CUTOFF_TURNS = (
+    "no",
+    "not",
+    "never",
+    "none",
+    "nothing",
+    "neither",
+    "nor",
+    "without",
+    "except",
+    "excluding",
+    "exclude",
+    "apart",
+    "besides",
+    "other",
+    "outside",
+    "fail",
+    "fails",
+    "failed",
+    "cannot",
+    "dont",
+    "doesnt",
+    "didnt",
+    "isnt",
+    "arent",
+    "wasnt",
+    "werent",
+    "hasnt",
+    "havent",
+    "hadnt",
+    "wont",
+    "cant",
+    "couldnt",
+    "wouldnt",
+    "shouldnt",
+)
+# Channel owns this list: words a column's name may not hold for the fixed
+# wording to name it, since spelled out in the sentence they would turn it
+# around or add a claim ("floor_no more than 20" reads as at most 20).
+CUTOFF_COLUMN_STOPS = frozenset(
+    {
+        *CUTOFF_TURNS,
+        *(word for phrase in CUTOFF_WORDS for word in phrase.split()),
+        "or",
+        "and",
+        "most",
+        "all",
+        "every",
+        "each",
+        "any",
+        "only",
+        "zero",
+    }
+)
+# Words after a number that give it no unit a column could bear.
+_NO_UNIT_WORDS = frozenset({"degree", "degrees", "deg"})
+# Channel owns this list: the words that may follow "none of" before the rows
+# it names ("none of the orders").
+NONE_OF_DETERMINERS = ("the", "your", "my", "our")
 # Channel owns these lists: magnitude words. Each is an unlisted number unless
 # a listed text value holds that word. The scale words count anywhere ("a
 # hundred", "hundreds of"); the short suffixes only right after a number
@@ -1021,6 +1133,12 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "does not equal what its read holds there. Copy the value exactly as the read gives it."
         ),
         "unlisted_number": ("has a number, or a word for an amount, that none of its facts lists."),
+        "cutoff_form": (
+            "repeats a limit the person's question sets, and no fact lists it. The only "
+            "wording allowed for it is: <total> <row word> have <column> <comparison> "
+            "<limit>, exactly, citing only the total of a read filtered by that limit "
+            "alone; for a total of 0, start with No."
+        ),
         "unlisted_date": "has a date, a time or a month that none of its facts lists.",
         "unlisted_name": (
             "has a name, or a word with a letter outside plain ASCII, that none of its facts, "
@@ -1102,14 +1220,18 @@ def check_answer(
     reads: Sequence[RecordedRead],
     projects: Sequence[Project],
     station_hint: str | None,
+    *,
+    question: str | None = None,
 ) -> CheckResult:
     """Accept or refuse a ``submit_answer`` call. Never raises.
 
     ``reads`` are this question's recorded reads only, ``projects`` the
-    swap's projects, and ``station_hint`` the request's ``station`` or None.
+    swap's projects, ``station_hint`` the request's ``station`` or None, and
+    ``question`` the person's question, whose cutoffs a statement may say
+    back in one fixed wording (see the module docstring).
     """
     try:
-        return _check(submission, reads, projects, station_hint)
+        return _check(submission, reads, projects, station_hint, question)
     except Exception:
         # Fail closed. Nothing reachable is known to raise; this is the
         # backstop for a value no JSON can make (and deep recursion).
@@ -1121,6 +1243,7 @@ def _check(
     reads: Sequence[RecordedRead],
     projects: Sequence[Project],
     station_hint: str | None,
+    question: str | None,
 ) -> CheckResult:
     raw = submission.get("statements") if isinstance(submission, Mapping) else None
     if not isinstance(raw, (list, tuple)) or not 1 <= len(raw) <= MAX_STATEMENTS:
@@ -1132,6 +1255,7 @@ def _check(
         reads=by_id,
         projects=tuple(projects),
         station_hint=station_hint if isinstance(station_hint, str) else None,
+        cutoffs=_cutoffs(question) if isinstance(question, str) else frozenset(),
     )
     reasons: list[Reason] = []
     statements: list[Statement] = []
@@ -1168,11 +1292,19 @@ class _Listing:
     zero_offset: bool  # it holds a time at offset zero (Z, +00:00 or -00:00)
 
 
+# A cutoff as a question says it: the ``where`` op its words mean, its
+# number, and its unit (the word right after the number, or a degree sign's
+# letter as "°c" or "°f"), if any.
+_Cutoff = tuple[str, Decimal, str | None]
+
+
 @dataclass(frozen=True)
 class _Context:
     reads: Mapping[str, RecordedRead]
     projects: tuple[Project, ...]
     station_hint: str | None
+    # The cutoffs the person's question sets (see _cutoffs).
+    cutoffs: frozenset[_Cutoff] = frozenset()
     listings: dict[str, _Listing] = dataclasses.field(default_factory=dict)
     columns: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
 
@@ -1503,6 +1635,17 @@ def _noun_after(tokens: list[_Token], index: int, noun: tuple[str, ...]) -> bool
     return False
 
 
+def _none_of(tokens: list[_Token], index: int, noun: tuple[str, ...]) -> bool:
+    """``tokens[index]`` is "none", then "of", a word of NONE_OF_DETERMINERS and
+    ``noun`` ("none of the orders")."""
+    words = tuple(token.text.casefold() for token in tokens[index : index + 3 + len(noun)])
+    return (
+        words[:2] == ("none", "of")
+        and words[2:3] in [(d,) for d in NONE_OF_DETERMINERS]
+        and words[3:] == noun
+    )
+
+
 def _after_determiner(tokens: list[_Token], index: int) -> bool:
     """A word of ONE_DETERMINERS sits right before ``tokens[index]``."""
     return index > 0 and tokens[index - 1].text.casefold() in ONE_DETERMINERS
@@ -1550,6 +1693,112 @@ def _is_number_like(token: _Token) -> bool:
     """A token a magnitude word can scale: digits, or a word for a count."""
     word = token.text.casefold()
     return token.kind in ("number", "compound") or word in _COUNTING_WORDS or word == ONE_WORD
+
+
+def _spaced(text: str, first: _Token, second: _Token) -> bool:
+    """Only spaces stand between ``first`` and ``second`` in ``text``."""
+    gap = text[first.end : second.start]
+    return gap != "" and gap.isspace()
+
+
+_DEGREE_UNIT = re.compile(r" ?\u00b0 ?([CF])(?![^\W_])")
+_QUESTION_END = re.compile(r"\s*(?:[?.!]|$)")
+_CONTRACTION = re.compile(r"n['\u2019\u02bc]t$")
+
+
+def _cutoff_at(text: str, tokens: list[_Token], index: int) -> _Cutoff | None:
+    """The cutoff ``tokens[index]`` says, or None.
+
+    The token is a number in digits (never with ``%``), a hyphenated tens
+    word or a word of NUMBER_WORDS, and the words of CUTOFF_WORDS sit right
+    before it, with only spaces between. Its unit is a degree sign with C or
+    F right after the number, or else the word right after it, set apart by
+    spaces alone; with nothing after it but the end of the sentence it has
+    none. Anything else after it, or a unit of _NO_UNIT_WORDS ("degrees"),
+    and it is no cutoff Channel can read.
+    """
+    token = tokens[index]
+    if token.kind in ("number", "compound") and not token.text.endswith("%"):
+        number = _token_number(tokens, index)
+    elif token.kind == "word" and token.text.casefold() in NUMBER_WORDS:
+        number = Decimal(NUMBER_WORDS[token.text.casefold()])
+    else:
+        return None
+    for size in (2, 1):
+        start = index - size
+        words = tokens[max(start, 0) : index]
+        if start < 0 or any(word.kind != "word" for word in words):
+            continue
+        pairs = zip(words, tokens[start + 1 : index + 1], strict=True)
+        if not all(_spaced(text, a, b) for a, b in pairs):
+            continue
+        op = CUTOFF_WORDS.get(" ".join(word.text.casefold() for word in words))
+        if op is None:
+            continue
+        after = tokens[index + 1] if index + 1 < len(tokens) else None
+        degree = _DEGREE_UNIT.match(text, token.end)
+        unit: str | None = None
+        if degree is not None:
+            unit = "\u00b0" + degree.group(1).casefold()
+        elif after is not None and after.kind == "word" and _spaced(text, token, after):
+            unit = after.text.casefold()
+            if unit in _NO_UNIT_WORDS:
+                return None
+        elif not _QUESTION_END.match(text, token.end):
+            return None
+        return op, cast(Decimal, number), unit
+    return None
+
+
+def _cutoffs(question: str) -> frozenset[_Cutoff]:
+    """Every cutoff the person's question sets (:func:`_cutoff_at`), or none at
+    all when it holds a word of CUTOFF_TURNS or one ending in "n't": "no more
+    than 20" and "didn't go over 20" ask about another limit than they say."""
+    text = _dashes(_nfkc(question))
+    tokens = _tokens(text)
+    for token in tokens:
+        word = token.text.casefold()
+        if word in CUTOFF_TURNS or _CONTRACTION.search(word):
+            return frozenset()
+    found = (_cutoff_at(text, tokens, index) for index in range(len(tokens)))
+    return frozenset(cutoff for cutoff in found if cutoff is not None)
+
+
+def _alternatives(options: Iterable[str]) -> str:
+    return "(?:" + "|".join(re.escape(option) for option in options) + ")"
+
+
+def _cutoff_form(
+    text: str, result: Mapping[str, Any], field: str, op: str, count: int
+) -> re.Match[str] | None:
+    """``text``, its spaces collapsed, as the one wording a cutoff may be said
+    back in: "[At least] <total> <row word> has|have <column> <comparison>
+    <limit>[.]", case ignored.
+
+    The total is the count in digits (thousands commas allowed), or "No" or
+    "0" for 0; the row word is the table's, one or many; the column is its
+    name as written, or with "_", "-" and "." as spaces; the comparison is
+    any of CUTOFF_WORDS for ``op``; and the limit is digits with no leading
+    zero and no comma.
+    """
+    nouns = [words for words in (_row_noun(result, False), _row_noun(result, True)) if words]
+    if not nouns:
+        return None
+    totals = ["no", "0"] if count == 0 else [str(count), f"{count:,}"]
+    columns = {field, re.sub(r"[_.\-]", " ", field)}
+    comparisons = [phrase for phrase, means in CUTOFF_WORDS.items() if means == op]
+    pattern = (
+        r"(?:at least )?"
+        + _alternatives(totals)
+        + " "
+        + _alternatives(" ".join(words) for words in nouns)
+        + " (?:has|have) "
+        + _alternatives(columns)
+        + " "
+        + _alternatives(comparisons)
+        + r" (?P<limit>(?:0|[1-9][0-9]*)(?:\.[0-9]+)?)\.?"
+    )
+    return re.fullmatch(pattern, " ".join(text.split()), re.IGNORECASE)
 
 
 def _blank_out(match: re.Match[str]) -> str:
@@ -2010,6 +2259,9 @@ class _StatementCheck:
             if cite.fact.kind in ("total", "count") and _num(cite.fact.value) == 0
         ]
         self.zero_total = "total" in zero_facts
+        # The limit of a cutoff the question sets, when the statement is its
+        # one fixed wording (_form_limit).
+        self.form_limit = self._form_limit() if context.cutoffs else None
         # A claim of none: its words (the word-search form's own "no" aside),
         # a universal word, or any cited total or count of 0.
         triggered = self.form_words is None and self._none_triggered()
@@ -2145,7 +2397,14 @@ class _StatementCheck:
                 folded = self.listing.folded
                 if not words or not (words in folded and pattern.search(folded)):
                     found.add("unlisted_quote")
-        for code in ("unlisted_number", "unlisted_date", "unlisted_name", "unlisted_quote"):
+        codes = (
+            "unlisted_number",
+            "cutoff_form",
+            "unlisted_date",
+            "unlisted_name",
+            "unlisted_quote",
+        )
+        for code in codes:
             if code in found:
                 self.add(code)
 
@@ -2160,7 +2419,10 @@ class _StatementCheck:
         token = self.tokens[index]
         number = _token_number(self.tokens, index)
         if number is not None:
-            return None if number in self.listed_numbers else "unlisted_number"
+            if number in self.listed_numbers or number == self.form_limit:
+                return None
+            asked = any(number == value for _, value, _ in self.context.cutoffs)
+            return "cutoff_form" if asked else "unlisted_number"
         folded = token.text.casefold()
         if (
             _ASCII_DIGIT.search(token.text)  # 40k, 10am, v2, 3rd
@@ -2184,6 +2446,54 @@ class _StatementCheck:
         if token.text in DEGREE_UNITS and self._after_degree_sign(token.start):
             return None  # a unit: "58.9°F"
         return "unlisted_name" if self._is_unlisted_name(token) else None
+
+    def _form_limit(self) -> Decimal | None:
+        """The limit a statement says back in a cutoff's one fixed wording, or None.
+
+        The statement cites one fact: the total of a ``rows`` read with exactly
+        one ``where`` filter, on a number compared with >, >=, < or <=, and no
+        word search. The filtered column's name holds no word of
+        CUTOFF_COLUMN_STOPS and no digit, camel-case pieces included. The
+        question sets that op and value, with no unit or a unit that is a
+        whole part of the column's name between "_", "-", "." and spaces
+        ("°f" counts as "f"). And the statement is :func:`_cutoff_form` for
+        that read, with the filter's value as its limit.
+        """
+        if len(self.cites) != 1:
+            return None
+        cite = self.cites[0]
+        result = cite.rows_result
+        count = _num(cite.fact.value)
+        where = cite.args.get("where")
+        if (
+            cite.fact.kind != "total"
+            or result is None
+            or count is None
+            or count != count.to_integral_value()
+            or cite.args.get("text") is not None
+            or not (isinstance(where, (list, tuple)) and len(where) == 1)
+            or not isinstance(where[0], Mapping)
+        ):
+            return None
+        field, op, value = where[0].get("field"), where[0].get("op"), _num(where[0].get("value"))
+        if not isinstance(field, str) or op not in CUTOFF_WORDS.values() or value is None:
+            return None
+        if any(
+            word in CUTOFF_COLUMN_STOPS or _ASCII_DIGIT.search(word)
+            for word in _column_words(field)
+        ):
+            return None
+        # A unit must be a whole part of the column's name, never a camel-case
+        # piece of one ("Wh" of "kWh").
+        parts = set(re.split(r"[\s_.\-]+", _nfkc(field).casefold()))
+        if not any(
+            (asked_op, asked_value) == (op, value)
+            and (unit is None or unit.removeprefix("\u00b0") in parts)
+            for asked_op, asked_value, unit in self.context.cutoffs
+        ):
+            return None
+        form = _cutoff_form(self.text, result, field, str(op), int(count))
+        return value if form is not None and Decimal(form.group("limit")) == value else None
 
     def _time_listed(self, time: _TimeValue) -> bool:
         """A listed time with that hour and minute, and that second when one is given."""
@@ -2296,7 +2606,11 @@ class _StatementCheck:
                 else [_row_noun(result, number != 1)]
             )
             named = all(
-                any(noun and _noun_after(self.tokens, i, noun) for noun in nouns) for i in places
+                any(
+                    noun and (_noun_after(self.tokens, i, noun) or _none_of(self.tokens, i, noun))
+                    for noun in nouns
+                )
+                for i in places
             )
             if not (places and named):
                 self.add("count_noun", cite.position)

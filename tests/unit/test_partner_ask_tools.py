@@ -420,3 +420,26 @@ def test_a_cut_off_after_the_question_ended_counts_nothing() -> None:
     session = tl.AskSession(MagicMock(), PROJECTS, None, finished=True)
     assert session.cut_off(True) is False
     assert (session.tries, session.refusals, session.stop) == (0, [], None)
+
+
+# --- the person's question reaches the check ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "passes"),
+    [("Which reviews have a status over 5?", True), (None, False)],
+)
+async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
+    question: str | None, passes: bool
+) -> None:
+    rig = Rig()
+    rig.session.question = question
+    await rig.run("rows", **ROWS, where=[{"field": "status", "op": ">", "value": 5}])
+    statement = {
+        "text": "2 reviews have status over 5.",
+        "project": "project-a",
+        "facts": [{"read": "r1", "kind": "total", "value": 2}],
+    }
+    status, text = await rig.run("submit_answer", statements=[statement])
+    assert (text == tl.PASSED) is passes
+    assert (status == "success") is passes

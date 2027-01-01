@@ -296,6 +296,21 @@ def test_a_missing_station_and_no_turns_still_give_every_block() -> None:
 # --- the answerer: the good path ---------------------------------------------------------
 
 
+async def test_the_session_carries_the_persons_question_for_the_check(
+    ask: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions: list[AskSession] = []
+    real = ag.AskSession
+
+    def spy(*args: Any, **kwargs: Any) -> AskSession:
+        sessions.append(real(*args, **kwargs))
+        return sessions[-1]
+
+    monkeypatch.setattr(ag, "AskSession", spy)
+    await ask(ScriptedModel(["Nothing to read."]))
+    assert [session.question for session in sessions] == [QUESTION]
+
+
 async def test_a_checked_answer_streams_after_its_steps(ask: Any, spies: Spies) -> None:
     model = ScriptedModel(
         ["Let me look.", call("map")],
