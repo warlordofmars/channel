@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The two read tools, ``station_map`` (§4.1) and ``dataset_rows`` (§4.2).
 
 Pure functions over :class:`~tests.partner_ask_fake.data.PartnerData`. Each
@@ -20,7 +20,9 @@ Choices the contract leaves to the partner, made here as follows:
   granularity of a day when either side is a date). ``<``, ``<=``, ``>``,
   ``>=`` and ``contains`` compare only like with like; a row holding
   something they can't compare, and failing no other filter, is counted in
-  ``not_compared`` instead of matching.
+  ``not_compared`` instead of matching. A row with nothing in the column
+  is no choice since contract v2 §4.2: it matches ``!=`` any value but
+  null, and never an order comparison, nor counts in ``not_compared``.
 - **``text``** matches when every word of it (letters and digits, without
   regard to case) is a word somewhere in the row's values.
 - **``empty_columns``** is judged over the whole table; **``blank_columns``**

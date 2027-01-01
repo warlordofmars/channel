@@ -8,7 +8,7 @@ module accepts or refuses the whole answer before anything streams
 (contract v1 §7: nothing unchecked is ever streamed). There is no model
 in it. The rules are the design comment on #656, applied to the tool
 answers of contract §4 and the table facts of §5
-(``docs/contracts/partner-ask-v1.md``).
+(``docs/contracts/partner-ask-v2.md``).
 
 - **Pure.** No I/O, no logging, no clock reads (every date comes from a
   read's own clock, §4.3) and no randomness. Equal inputs give equal
@@ -86,9 +86,12 @@ How the text is read:
   kwh more than 20.", 'No reviews have status "closed".'). A text search
   is written as what it checks: 'holds every word of "fix login"'. "At
   least" leads when the read has any ``not_compared``; a zero then, over a
-  filtered column in ``empty_columns``, with an ``empty_columns`` it can't
-  read, or under a ``!=`` filter (rows with nothing there are left to the
-  partner), is ``count_unsure``. A zero from a text search keeps the humble
+  filtered column in ``empty_columns``, or with an ``empty_columns`` it
+  can't read, is ``count_unsure``. A ``!=`` matches a row with nothing in
+  the column (contract v2 §4.2), so a zero under it is every row and is
+  said with "lack" ('No reviews lack status "closed".'). A count
+  statement's read, unless it has ``not_compared``, is marked exact for
+  it (``Statement.exact_reads``, §7 (a)). A zero from a text search keeps the humble
   form ('I found no review that says "x".'). A count statement with no
   declared project is read as about the project an earlier statement
   declared, as a pronoun would carry it.
@@ -1627,11 +1630,19 @@ class Fact:
 
 @dataclass(frozen=True)
 class Statement:
-    """One parsed statement: its text, its declared project (an id or None) and its facts."""
+    """One parsed statement: its text, its declared project (an id or None) and its facts.
+
+    ``exact_reads`` names the reads whose ``complete: false`` does not make
+    this statement partial (contract v2 §7, #705). Only a count statement
+    sets it, for its read when that read has no ``not_compared`` (§7 (a));
+    never the submission. Channel applies §7 (b) to no statement yet: a
+    model's text stays partial on any incomplete source.
+    """
 
     text: str
     project: str | None
     facts: tuple[Fact, ...]
+    exact_reads: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1746,10 +1757,9 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "read to exactly what the question asks."
         ),
         "count_unsure": (
-            "counts no rows from a read that could not compare every row, that filtered on a "
-            "column no row holds anything in, or that used !=, which may leave out rows with "
-            "nothing in that column, so it can't say there are none. Read again with a filter "
-            "every row can be compared on: = or in on the values you mean."
+            "counts no rows from a read that could not compare every row, or that filtered on "
+            "a column no row holds anything in, so it can't say there are none. Read again with "
+            "a filter every row can be compared on: = or in on the values you mean."
         ),
         "count_unwritable": (
             "can't be written as a sentence: its read's filters are too long or hold text an "
@@ -2938,7 +2948,10 @@ def _count_statement(
     text, code = _count_text(cite.args, cite.result, fact)
     if code is not None:
         return None, [Reason(code, position, None)]
-    statement = Statement(text=text, project=project, facts=(fact,))
+    # v2 §7 (a): the total or entry counts every matching row, given or not,
+    # unless the read could not compare some of them.
+    exact = frozenset() if _truthy(cite.result.get("not_compared")) else frozenset({read_id})
+    statement = Statement(text=text, project=project, facts=(fact,), exact_reads=exact)
     check = _StatementCheck(statement, position, context, inherited)
     check.counted = True
     check._projects()
@@ -2974,12 +2987,9 @@ def _count_text(
         empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
         unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
         filtered = {where.get("field") for where in filters}
-        # "!=" over rows with nothing in the column is left to the partner:
-        # a zero under it can't say every row is so.
-        negated = any(
-            where.get("op") == "!=" and where.get("value") is not None for where in filters
-        )
-        if at_least or unreadable or negated or any(name in filtered for name in empty_names):
+        # No "!=" here: v2 §4.2 makes it the exact opposite of "=", so a row
+        # with nothing in the column matches it and a zero is every row (#705).
+        if at_least or unreadable or any(name in filtered for name in empty_names):
             return "", "count_unsure"
     # Only a column the read's answer bears out is named (see _column_names):
     # the model chose the arguments, and a made-up column is no column.
@@ -3035,7 +3045,7 @@ def _count_sentence(
     'I found no review that says "x".', or None for a filter it can't say."""
     humble = number == 0 and search is not None
     plural = number != 1 and not humble
-    conditions = [_filter_words(where, plural) for where in filters]
+    conditions = [_filter_words(where, plural, number == 0) for where in filters]
     if any(condition is None for condition in conditions):
         return None
     said = [condition for condition in conditions if condition is not None]
@@ -3054,8 +3064,15 @@ def _count_sentence(
     return f"{subject} {word} {' and '.join(said)}."
 
 
-def _filter_words(where: Mapping[str, Any], plural: bool) -> str | None:
-    """One filter as words ("have status open"), or None when it can't be said."""
+def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | None:
+    """One filter as words ("have status open"), or None when it can't be said.
+
+    ``zero``: the count is none, so a ``!=`` is said with "lack" rather
+    than a second "not" ('No reviews lack status "closed".'). ``!=`` is the
+    exact opposite of ``=`` (v2 §4.2): a row matches when none of its values
+    in the column is the value, nothing there included, which is just what
+    "do not have" and "lack" say, for a cell of several values too.
+    """
     # The field is a column the read bears out (checked before), so a text.
     field, op, value = str(where.get("field")), where.get("op"), where.get("value")
     name = " ".join(re.sub(r"[_.]+", " ", field).split())
@@ -3084,6 +3101,8 @@ def _filter_words(where: Mapping[str, Any], plural: bool) -> str | None:
     if op == "=":
         return f"{have} {name} {written}"
     if op == "!=":
+        if zero:
+            return f"{'lack' if plural else 'lacks'} {name} {written}"
         return f"{'do' if plural else 'does'} not have {name} {written}"
     if op == "contains":
         return f"{have} {name} containing {written}"

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The ask agent's read recorder and answer event (#662 items 4 and 6).
 
 The partner is an ``httpx.MockTransport`` behind the real ReadClient, so
@@ -390,6 +390,16 @@ def test_an_incomplete_read_makes_the_statement_partial() -> None:
     out = rec.answer_event((statement,), (MAP, read))["statements"][0]
     assert out["partial"] is True
     assert out["sources"] == [_rows_source(complete=False, total=9)]
+
+
+def test_only_a_read_the_check_marked_exact_is_excused_from_partial() -> None:
+    # Contract v2 §7 (#705): the mark excuses its own read, never another.
+    read = RecordedRead("r2", "rows", dict(ROWS), rows_answer(complete=False, total=9))
+    other = RecordedRead("r3", "rows", dict(ROWS), rows_answer(complete=False, total=9))
+    exact = Statement("t", None, (Fact("r2", "total", 9),), frozenset({"r2"}))
+    both = Statement("t", None, (Fact("r2", "total", 9), Fact("r3", "total", 9)), frozenset({"r2"}))
+    out = rec.answer_event((exact, both), (read, other))["statements"]
+    assert [statement["partial"] for statement in out] == [False, True]
 
 
 def test_given_is_the_sum_of_counts_for_a_counted_read() -> None:
