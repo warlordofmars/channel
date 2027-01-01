@@ -425,7 +425,9 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
     model_name = ask_model()
     outbox = _Outbox()
     recorder = ReadRecorder(ctx.reads, outbox.send, ctx.answered_reads)
-    session = AskSession(recorder, tuple(ctx.swap.projects), ctx.request.station)
+    session = AskSession(
+        recorder, tuple(ctx.swap.projects), ctx.request.station, question=ctx.request.question
+    )
     retry = ServerErrorRetry(ctx.ends_at)
     agent: Agent | None = None
     task: asyncio.Task[None] | None = None

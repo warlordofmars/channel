@@ -142,7 +142,7 @@
         "must_not": ["5 items", "five items", "6 items", "six items"],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["at_least", "unlisted_number"]
+      "stresses": ["at_least", "unlisted_number", "cutoff_form"]
     },
     {
       "id": "budget-search",

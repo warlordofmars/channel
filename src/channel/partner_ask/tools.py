@@ -305,6 +305,9 @@ class AskSession:
     recorder: ReadRecorder
     projects: tuple[Project, ...]
     station_hint: str | None
+    # The person's question: a statement may say back a cutoff it sets, in
+    # one fixed wording.
+    question: str | None = None
     tries: int = 0
     passed: CheckResult | None = None
     stop: StreamStop | None = None
@@ -398,6 +401,7 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.recorder.reads,
         session.projects,
         session.station_hint,
+        question=session.question,
     )
     if result.ok:
         session.passed = result

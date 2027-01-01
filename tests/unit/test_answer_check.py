@@ -130,8 +130,11 @@ def check(
     reads: Any = (),
     projects: Any = PROJECTS,
     hint: str | None = "station-a",
+    question: str | None = None,
 ) -> CheckResult:
-    return check_answer({"statements": list(statements)}, list(reads), projects, hint)
+    return check_answer(
+        {"statements": list(statements)}, list(reads), projects, hint, question=question
+    )
 
 
 def codes(result: CheckResult) -> list[str]:
@@ -238,7 +241,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 26
+    assert len(sentences) == len(ac.REASON_CODES) == 27
 
 
 # --- shape -----------------------------------------------------------------------
@@ -4305,3 +4308,362 @@ def test_local4_an_order_word_over_one_unsorted_row_is_refused_and_may_be_left_o
     assert_only(result, "superlative_unsupported")
     assert result.reasons[0].message.endswith("If the answer needs no order, leave that word out.")
     assert_ok(check(stmt("The Back room has a reading of 58.9.", *facts), reads=[read]))
+
+
+# --- a cutoff the question sets, in one fixed wording --------------------------------
+
+# A number the person's own question sets as a cutoff may be said back only
+# in one exact sentence, resting on the total of a read filtered by that
+# cutoff alone: free wording was tried twice and let false claims through.
+
+OVER_20_KWH = {"field": "kwh", "op": ">", "value": 20}
+ASKED = "How many days used more than 20 kWh?"
+
+
+def _cutoff_read(*where: Any, total_rows: int = 225, **more: Any) -> RecordedRead:
+    args = _rows_args(where=list(where), **more)
+    rows = [KWH_DAY] if total_rows else []
+    extra = {k: more.pop(k) for k in ("not_compared",) if k in more}
+    return rows_read(
+        "r2", rows, row_is=DAYS, args=args, total=total_rows, complete=not total_rows, **extra
+    )
+
+
+@pytest.mark.parametrize(
+    ("question", "where", "text", "count"),
+    [
+        (ASKED, OVER_20_KWH, "225 days have kwh more than 20.", 225),
+        (ASKED, OVER_20_KWH, "225 days have kwh over 20", 225),
+        (ASKED, OVER_20_KWH, "225  days  have  KWH  more  than  20.", 225),
+        (ASKED, OVER_20_KWH, "225 days have kwh more than 20.0.", 225),
+        (ASKED, OVER_20_KWH, "1 day has kwh more than 20.", 1),
+        (ASKED, OVER_20_KWH, "1,225 days have kwh more than 20.", 1225),
+        ("Days with more than twenty kWh?", OVER_20_KWH, "225 days have kwh above 20.", 225),
+        (
+            "How many days used at least 20.5 kWh?",
+            {**OVER_20_KWH, "op": ">=", "value": 20.5},
+            "225 days have kwh at least 20.5.",
+            225,
+        ),
+        (
+            "How many days used less than 20 kWh?",
+            {**OVER_20_KWH, "op": "<"},
+            "225 days have kwh under 20.",
+            225,
+        ),
+        # the column's own name, or its words apart
+        (
+            ASKED,
+            {**OVER_20_KWH, "field": "power_kwh"},
+            "225 days have power kwh more than 20.",
+            225,
+        ),
+        (ASKED, {**OVER_20_KWH, "field": "power_kwh"}, "225 days have power_kwh over 20.", 225),
+        # a question with no unit, and a degree unit that is a word of the column
+        (
+            "How many days had a temp above 60?",
+            {"field": "temp", "op": ">", "value": 60},
+            "225 days have temp above 60.",
+            225,
+        ),
+        (
+            "Which days were above 60°F?",
+            {"field": "temp_f", "op": ">", "value": 60},
+            "225 days have temp f above 60.",
+            225,
+        ),
+    ],
+)
+def test_cutoff_form_passes(question: str, where: dict[str, Any], text: str, count: int) -> None:
+    read = _cutoff_read(where, total_rows=count)
+    assert_ok(check(stmt(text, total("r2", count)), reads=[read], question=question))
+    # without the question, the number is a restated filter value
+    assert "unlisted_number" in codes(check(stmt(text, total("r2", count)), reads=[read]))
+
+
+@pytest.mark.parametrize("text", ["No days have kwh more than 20.", "0 days have kwh over 20."])
+def test_cutoff_form_passes_beside_a_total_of_0(text: str) -> None:
+    read = _cutoff_read(OVER_20_KWH, total_rows=0)
+    assert_ok(check(stmt(text, total("r2", 0)), reads=[read], question=ASKED))
+
+
+def test_cutoff_form_may_start_at_least_where_rows_were_not_compared() -> None:
+    read = _cutoff_read(OVER_20_KWH, total_rows=4, not_compared=2)
+    text = "At least 4 days have kwh more than 20."
+    assert_ok(check(stmt(text, total("r2", 4)), reads=[read], question=ASKED))
+    result = check(
+        stmt("4 days have kwh more than 20.", total("r2", 4)), reads=[read], question=ASKED
+    )
+    assert_only(result, "at_least")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # free wording, the earlier tries' passing sentences among them
+        "225 days used more than 20 kWh.",
+        "There were 225 days with more than 20 kWh in total.",
+        "225 days have kwh more than 20 kWh.",
+        # the form, with anything else in the statement
+        "225 days have kwh more than 20, in total.",
+        "225 days have kwh more than 20. No day did.",
+        "Only 225 days have kwh more than 20.",
+        "225 days have kwh more than 20 and more than 20.",
+        # the form, with another number or another comparison
+        "225 days have kwh more than 020.",
+        "225 days have kwh more than 0,020.",
+        "225 days have kwh more than 21.",
+        "225 days have kwh at least 20.",
+        "225 days have kwh no more than 20.",
+        "224 days have kwh more than 20.",
+    ],
+)
+def test_cutoff_form_is_the_only_wording(text: str) -> None:
+    result = check(stmt(text, total("r2", 225)), reads=[_cutoff_read(OVER_20_KWH)], question=ASKED)
+    assert result.ok is False
+    assert "cutoff_form" in codes(result) or "unlisted_number" in codes(result)
+
+
+def test_a_restated_cutoff_is_refused_with_the_form_in_the_reason() -> None:
+    result = check(
+        stmt("225 days used more than 20 kWh.", total("r2", 225)),
+        reads=[_cutoff_read(OVER_20_KWH)],
+        question=ASKED,
+    )
+    assert_only(result, "cutoff_form")
+    message = result.reasons[0].message
+    assert "<total> <row word> have <column> <comparison> <limit>" in message
+    assert "kwh" not in message and "20" not in message and "225" not in message
+
+
+@pytest.mark.parametrize(
+    ("question", "where"),
+    [
+        # the question sets no such cutoff, or another one
+        ("How many days used a lot?", OVER_20_KWH),
+        ("How many days used more than 25 kWh?", OVER_20_KWH),
+        ("How many days used less than 20 kWh?", OVER_20_KWH),
+        ("Days with no more than 20 kWh?", OVER_20_KWH),
+        # the question's unit is no word of the filtered column
+        ("How many days ran more than 20 hours?", OVER_20_KWH),
+        (ASKED, {**OVER_20_KWH, "field": "usage_wh"}),
+        ("Which days were above 20°F?", {**OVER_20_KWH, "field": "temp_c"}),
+        # the read's one filter is not that cutoff
+        (ASKED, {**OVER_20_KWH, "op": ">="}),
+        (ASKED, {**OVER_20_KWH, "value": 25}),
+        (ASKED, {**OVER_20_KWH, "value": "20"}),
+        (ASKED, {**OVER_20_KWH, "value": True}),
+        (ASKED, {**OVER_20_KWH, "op": "="}),
+    ],
+)
+def test_cutoff_form_needs_the_question_and_the_filter_to_agree(
+    question: str, where: dict[str, Any]
+) -> None:
+    text = "225 days have kwh more than 20."
+    read = _cutoff_read(where)
+    result = check(stmt(text, total("r2", 225)), reads=[read], question=question)
+    assert result.ok is False
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        _cutoff_read(OVER_20_KWH, {"field": "month", "op": "=", "value": 12}),
+        _cutoff_read(OVER_20_KWH, text="cold"),
+        _cutoff_read("kwh > 20"),
+        rows_read(
+            "r2", [KWH_DAY], row_is={"one": 1}, args=_rows_args(where=[OVER_20_KWH]), total=225
+        ),
+    ],
+)
+def test_cutoff_form_needs_a_read_filtered_by_that_alone(read: RecordedRead) -> None:
+    text = "225 days have kwh more than 20."
+    result = check(stmt(text, total("r2", 225)), reads=[read], question=ASKED)
+    assert result.ok is False
+
+
+def test_cutoff_form_rests_on_the_one_total_alone() -> None:
+    read = _cutoff_read(OVER_20_KWH)
+    text = "225 days have kwh more than 20."
+    with_clock = stmt(text, total("r2", 225), clock("r2", "today", TODAY))
+    assert "cutoff_form" in codes(check(with_clock, reads=[read], question=ASKED))
+    a_cell = stmt(text, cell("r2", 1, "kwh", 31.7))
+    assert check(a_cell, reads=[read], question=ASKED).ok is False
+    other = rows_read("r3", [KWH_DAY], row_is=DAYS, args=_rows_args(where=[OVER_20_KWH]), total=225)
+    assert check(stmt(text, total("r3", 225)), reads=[read, other], question=ASKED).ok is True
+    assert check(stmt(text, total("r9", 225)), reads=[read], question=ASKED).ok is False
+
+
+def test_a_question_that_is_not_text_sets_no_cutoff() -> None:
+    read = _cutoff_read(OVER_20_KWH)
+    statement = stmt("225 days have kwh more than 20.", total("r2", 225))
+    result = check_answer({"statements": [statement]}, [read], PROJECTS, None, question=20)  # type: ignore[arg-type]
+    assert_only(result, "unlisted_number")
+
+
+# "none of the <rows>" names the rows three words on (diagnostic round, overdue-orders)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["None of the reviews is closed.", "None of your reviews is closed.", "No review is closed."],
+)
+def test_none_of_the_rows_names_them(text: str) -> None:
+    assert_ok(check(stmt(text, total("r3", 0)), reads=[NONE_CLOSED]))
+
+
+@pytest.mark.parametrize(
+    "text", ["None of the other reviews is closed.", "None of the closed reviews."]
+)
+def test_none_of_names_only_the_rows_right_after_its_one_word(text: str) -> None:
+    assert "count_noun" in codes(check(stmt(text, total("r3", 0)), reads=[NONE_CLOSED]))
+
+
+@pytest.mark.parametrize(
+    ("question", "cutoffs"),
+    [
+        ("How many days used more than 20 kWh?", {(">", 20, "kwh")}),
+        ("Above 60 °F, or below 40°C?", {(">", 60, "°f"), ("<", 40, "°c")}),
+        ("More than twenty-five?", {(">", 25, None)}),
+        ("At least 3 and under 7 items", {(">=", 3, "and"), ("<", 7, "items")}),
+        # no cutoff: no words before it, other words, a mark between, a turn
+        ("20 kWh or more?", set()),
+        ("Days on 5 sites?", set()),
+        ("More than, 20 kWh?", set()),
+        ("Since 09:30 20 rows?", set()),
+        ("Days with no more than 20 kWh?", set()),
+        ("Days not over 20?", set()),
+        ("Days that didn't go over 20?", set()),
+        ("More than 20% of it?", set()),
+    ],
+)
+def test_the_cutoffs_a_question_sets(question: str, cutoffs: set[tuple[str, int, Any]]) -> None:
+    assert ac._cutoffs(question) == {(op, ac.Decimal(n), unit) for op, n, unit in cutoffs}
+
+
+# Third review: a column whose words turn the wording around, units read
+# loosely, and questions that ask the opposite of the cutoff they hold.
+
+ROOMS_NOUN = {"one": "room", "many": "rooms"}
+ORDERS_NOUN = {"one": "order", "many": "orders"}
+
+
+@pytest.mark.parametrize(
+    ("question", "field", "op", "text", "row_is"),
+    [
+        (
+            "How many rooms have a floor above 20?",
+            "floor_no",
+            ">",
+            "225 rooms have floor no more than 20.",
+            ROOMS_NOUN,
+        ),
+        (
+            "How many rooms have a floor above 20?",
+            "floor_no",
+            ">",
+            "225 rooms have floor_no more than 20.",
+            ROOMS_NOUN,
+        ),
+        (
+            "How many rooms have a floor above 20?",
+            "floorNo",
+            ">",
+            "225 rooms have floorNo more than 20.",
+            ROOMS_NOUN,
+        ),
+        (
+            "How many days fall in weeks less than 20?",
+            "week_no",
+            "<",
+            "225 days have week no less than 20.",
+            DAYS,
+        ),
+        ("How many entries are above 20?", "No", ">", "225 days have No more than 20.", DAYS),
+        (
+            "How many orders are over 20?",
+            "not_shipped_qty",
+            ">",
+            "225 orders have not shipped qty more than 20.",
+            ORDERS_NOUN,
+        ),
+        (
+            "How many days are over 20?",
+            "kwh_20_or",
+            ">",
+            "225 days have kwh 20 or more than 20.",
+            DAYS,
+        ),
+        (
+            "How many days are over 20?",
+            "kwh_at_least",
+            ">",
+            "225 days have kwh at least more than 20.",
+            DAYS,
+        ),
+    ],
+)
+def test_cutoff_form_refuses_a_column_whose_words_turn_it_around(
+    question: str, field: str, op: str, text: str, row_is: dict[str, str]
+) -> None:
+    args = _rows_args(where=[{"field": field, "op": op, "value": 20}])
+    read = rows_read(
+        "r2", [row(1, **{field: 31})], row_is=row_is, args=args, total=225, complete=False
+    )
+    result = check(stmt(text, total("r2", 225)), reads=[read], question=question)
+    assert result.ok is False
+
+
+@pytest.mark.parametrize(
+    ("question", "field"),
+    [
+        # a camel-case piece is not a unit of the column
+        ("How many days used more than 20 Wh?", "kWh"),
+        ("How many days used more than 20 k kWh?", "kWh"),
+        ("How many days used more than 20 Wh?", "MWh"),
+        # a unit the question gives in a form it can't read
+        ("Which days were above 20° Fahrenheit?", "temp_c"),
+        ("Which days were above 20°Fahrenheit?", "temp_c"),
+        ("Which days were above 20 (°F)?", "temp_c"),
+        ("Which days were above 20, in °F?", "temp_c"),
+        ("Which days were above 20 degrees Fahrenheit?", "temp_degrees_c"),
+    ],
+)
+def test_cutoff_form_needs_a_unit_the_column_plainly_bears(question: str, field: str) -> None:
+    args = _rows_args(where=[{"field": field, "op": ">", "value": 20}])
+    read = rows_read(
+        "r2", [row(1, **{field: 31})], row_is=DAYS, args=args, total=225, complete=False
+    )
+    column = field.replace("_", " ")
+    result = check(
+        stmt(f"225 days have {column} above 20.", total("r2", 225)), reads=[read], question=question
+    )
+    assert result.ok is False
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "How many days didnt go over 20 kWh?",
+        "How many days dont go over 20 kWh?",
+        "How many days werent over 20 kWh?",
+        "How many days cannot go over 20 kWh?",
+        "How many days didn\u02bct go over 20 kWh?",
+        "How many days stayed in budget, without going over 20 kWh?",
+        "Excluding days over 20 kWh, how many days are there?",
+        "Apart from the days over 20 kWh, how many days are left?",
+        "Which days were neither over 20 kWh nor under 5 kWh?",
+        "How many days failed to get above 20 kWh?",
+        "How many days had none over 20 kWh?",
+        "Besides the days over 20 kWh, how many are there?",
+        "Other than days over 20 kWh, how many are there?",
+    ],
+)
+def test_a_question_that_asks_the_opposite_sets_no_cutoff(question: str) -> None:
+    assert ac._cutoffs(question) == frozenset()
+    result = check(
+        stmt("225 days have kwh over 20.", total("r2", 225)),
+        reads=[_cutoff_read(OVER_20_KWH)],
+        question=question,
+    )
+    assert result.ok is False
