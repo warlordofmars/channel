@@ -385,6 +385,14 @@ Nothing unchecked is ever streamed.
 A source with `tool: "map"` cites only the clock. It holds only `read`,
 `tool` and `now` (4.3).
 
+**Where Channel stays cautious on (b).** Channel may leave `partial` true
+where (b) allows false, never the other way round. For now it applies (b)
+to no statement: a statement's text is the model's, and plain code can't
+tell which column an order word is about, or whether the text also says
+something of the rows not given. So a text statement is partial whenever
+one of its sources has `complete: false`. Channel will apply (b) only to
+a sentence it writes itself from the read, as it writes a count for (a).
+
 `error`: instead of an answer.
 `{"v":1,"type":"error","code":"not_supported","retryable":false,"read":[{"read":"r2","station":"station-a","dataset":"table-a","title":"Table A"}]}`
 - `read` lists, in order, the `rows` reads that returned an answer, so the

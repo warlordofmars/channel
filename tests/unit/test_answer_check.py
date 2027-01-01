@@ -6264,6 +6264,10 @@ def test_v2_a_model_cannot_mark_a_read_exact() -> None:
 
 
 # (b): the first row of a sorted read, held up as the extreme of its sort column.
+# Channel applies (b) to no text: plain code can't tell which column an order
+# word is about, or whether the text says something of the rows not given
+# (two outside reviews, #705). So every text statement on an incomplete read
+# stays partial, the true maximums (b) allows among them.
 
 TOP = (
     row(
@@ -6382,10 +6386,12 @@ LATEST = stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 202
         ),
     ],
 )
-def test_v2_a_true_maximum_is_not_partial(statement: dict[str, Any], read: RecordedRead) -> None:
+def test_v2_text_stays_partial_even_on_a_true_maximum(
+    statement: dict[str, Any], read: RecordedRead
+) -> None:
     result = check(statement, reads=[read])
-    assert result.statements[0].exact_reads == frozenset({"r2"})
-    assert _partial(result, read) == [False]
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
 
 
 def _tied(value: Any, second: Any) -> tuple[dict[str, Any], RecordedRead]:
@@ -6614,7 +6620,7 @@ def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
         cell("r2", 2, "score", 7),
     )
     result = check(stmt(text, *facts), reads=[down, up])
-    assert result.statements[0].exact_reads == frozenset({"r3"})
+    assert result.statements[0].exact_reads == frozenset()
     assert _partial(result, down, up) == [True]
 
 
@@ -6630,11 +6636,17 @@ def test_v2_an_order_word_of_one_kind_exempts_no_read_of_the_other() -> None:
         cell("r2", 1, "rating", 5),
     )
     result = check(stmt(text, *facts), reads=[dates, ratings])
-    assert result.statements[0].exact_reads == frozenset({"r3"})
+    assert result.statements[0].exact_reads == frozenset()
     assert _partial(result, dates, ratings) == [True]
 
 
 def test_v2_each_statement_is_judged_on_its_own() -> None:
-    read = _top()
-    result = check(HIGHEST, stmt('"Fix login" has score 9.', TOP_TITLE, TOP_SCORE), reads=[read])
+    # A count and a text on one incomplete read: only the count is exact.
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False)
+    text = stmt('"Fix login" is open.', cell("r2", 1, "title", "Fix login"))
+    result = check(cstmt(), text, reads=[read])
+    assert [statement.exact_reads for statement in result.statements] == [
+        frozenset({"r2"}),
+        frozenset(),
+    ]
     assert _partial(result, read) == [False, True]
