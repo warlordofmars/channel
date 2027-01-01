@@ -591,7 +591,7 @@ async def test_the_end_line_carries_the_answerers_report_and_the_outcome_sent(
     await _collect(answerer, deadline=0.1)
     (line,) = [c for c in spy.info.call_args_list if "stream ended" in c.args[0]]
     assert line.args[1:3] == ("jti-1", "timed_out")
-    assert line.args[-1] == " model=made-up-model reads=1 tokens_in=7"
+    assert line.args[-1] == " model=made-up-model reads=1 tokens_in=7 stop=deadline"
 
 
 # --- review 4: lengths in UTF-16 code units, as the app's JavaScript counts them ---------
@@ -636,3 +636,118 @@ async def test_statement_text_over_400_units_is_never_sent() -> None:
     ]
     fits = {**long, "text": BOLD_A * 200}
     assert (await _sent(STEP, {"type": "answer", "statements": [fits]}))[1]["type"] == "answer"  # type: ignore[index]
+
+
+# --- live run 1: why a question ended, on its one line -----------------------------------
+
+
+def _end_report(spy: MagicMock) -> tuple[str, str]:
+    (line,) = [c for c in spy.info.call_args_list if "stream ended" in c.args[0]]
+    return line.args[2], line.args[-1]
+
+
+async def _stops(answerer: st.Answerer, monkeypatch: pytest.MonkeyPatch, **kw: Any) -> str:
+    spy = MagicMock()
+    monkeypatch.setattr(st, "logger", spy)
+    ctx = _ctx()
+    await _collect(answerer, ctx, **kw)
+    outcome, tail = _end_report(spy)
+    assert tail.endswith(f" stop={ctx.report['stop']}") if "stop" in ctx.report else True
+    return f"{outcome} {ctx.report.get('stop', '-')}"
+
+
+async def test_a_stream_stops_reason_is_on_the_end_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
+        raise StreamStop("unavailable", "network:ConnectTimeout")
+
+    assert await _stops(answerer, monkeypatch) == "unavailable network:ConnectTimeout"
+
+
+async def test_every_other_ending_names_itself_in_channels_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def raises(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        raise KeyError("partner wording")
+        yield STEP  # pragma: no cover - makes this an async generator
+
+    async def ends(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
+
+    async def cancels(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        raise asyncio.CancelledError()
+        yield STEP  # pragma: no cover - makes this an async generator
+
+    async def unsendable(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield {"type": "text", "text": "unchecked"}
+
+    async def stalls(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        await asyncio.sleep(10)
+        yield ANSWER  # pragma: no cover - never reached
+
+    async def answers(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
+        yield ANSWER
+
+    assert await _stops(raises, monkeypatch) == "unavailable answerer_raised:KeyError"
+    assert await _stops(ends, monkeypatch) == "unavailable answerer_ended"
+    assert await _stops(cancels, monkeypatch) == "unavailable answerer_cancelled"
+    assert await _stops(unsendable, monkeypatch) == "unavailable event_not_sendable"
+    assert await _stops(stalls, monkeypatch, deadline=0.1) == "timed_out deadline"
+    assert await _stops(answers, monkeypatch) == "answer -"
+
+
+async def test_a_stream_closed_before_it_ended_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    spy = MagicMock()
+    monkeypatch.setattr(st, "logger", spy)
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        yield STEP
+        await asyncio.sleep(10)
+        yield ANSWER  # pragma: no cover - never reached
+
+    ctx = _ctx()
+    gen = st.event_stream(answerer, ctx, keepalive=5.0, deadline=5.0)
+    assert await gen.__anext__() == st.KEEPALIVE
+    await gen.__anext__()
+    await gen.aclose()
+    assert _end_report(spy)[1].endswith(" stop=stream_closed")
+
+
+async def test_hostile_text_in_a_stop_reason_cannot_reach_the_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every StreamStop reason is Channel's own wording; this guards the line anyway."""
+    hostile = 'agent failed: x\nforged=1 \u00abpartner\u00bb "q" <b>' + "z" * 200
+
+    async def answerer(ctx: st.AskContext) -> AsyncIterator[dict[str, Any]]:
+        raise StreamStop("unavailable", hostile)
+        yield STEP  # pragma: no cover - makes this an async generator
+
+    spy = MagicMock()
+    monkeypatch.setattr(st, "logger", spy)
+    ctx = _ctx()
+    await _collect(answerer, ctx)
+    _, tail = _end_report(spy)
+    stop = str(ctx.report["stop"])
+    assert tail == f" stop={stop}"
+    assert stop.startswith("agent_failed:_xforged1_partner_q_bzzz")
+    assert len(stop) == st.MAX_DETAIL_CHARS
+    for bad in ("\n", "=", "\u00ab", '"', "<", " "):
+        assert bad not in stop
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        ("refused:ask_off", "refused:ask_off"),
+        ("map answer outside section 4", "map_answer_outside_section_4"),
+        ("input_mismatch:dataset_rows.limit", "input_mismatch:dataset_rows.limit"),
+        ("a-b c\r\nd=e\tf", "a-b_cdef"),
+        ("\u00e9\u00e8", "-"),
+        ("", "-"),
+        ("x" * 81, "x" * 80),
+    ],
+)
+def test_log_detail_keeps_only_safe_characters(raw: str, kept: str) -> None:
+    assert st.log_detail(raw) == kept

@@ -7,7 +7,77 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## v0.1.4 — 2026-12-31
+## v0.3.0 — 2027-01-01
+
+Makes the partner-ask answer check refuse far fewer right answers, and
+adds a manual test runner that measures answers against the pass mark.
+On a 24-question test set against a partner app's local copy, right
+answers went from 14 to 18 or 19 a round, with no wrong answer in any
+round.
+
+### Added
+
+- **A manual test runner for partner-ask answers, with the pass mark.**
+  `scripts/partner_ask_eval.py` asks a question set through Channel's
+  real ask app, in-process. It runs against either the stand-in partner
+  or a partner app's local copy, and grades each run right, partial,
+  wrong or a miss. The pass mark:
+  - no wrong run;
+  - every partial answer says so;
+  - at least 19 of 24 questions fully right in 4 of their 5 runs.
+
+  It is started by hand, never in CI. Its reports stay outside the
+  repository, readable by their owner only (#663, #678).
+- **Refused answers, kept for diagnosis.** On a local run, the report
+  keeps each answer the check refused, whole, with its reason codes, so
+  a miss can be read from what the model actually wrote. They are never
+  printed, and the stand-in keeps none (#683, #684).
+
+### Changed
+
+- **The answer check accepts more right answers** (#679, #680, #681,
+  #682):
+  - A written date ("Wednesday, 30 December") is checked whole against
+    the listed ISO dates.
+  - A weekday beside a date must be the day that date falls on, a new
+    reason, `weekday_mismatch`, which makes 26.
+  - The degree sign is allowed, and °F and °C are units. A shape refusal
+    names an odd character by its code point, never the character itself.
+  - A cited read's column names count as listed names, where the read's
+    answer bears them out, so a unit like "kWh" passes.
+  - ETA, ID, OK, UTC and GMT are not names. UTC and GMT need a listed
+    time at offset zero.
+  - An answering "No," is not a count.
+
+  A filter value or threshold is still never listed, by design.
+- **Refusals do more to help the second try.** The retry text asks the
+  model to make any read a reason asks for, and says that filter values
+  are not a source. An order-word refusal now says the word may simply
+  be left out when the answer needs no order (#680, #682, #684).
+- **A rows read asks for at least 25 rows**, so a small limit doesn't
+  leave out rows the answer needs (#680).
+
+### Fixed
+
+- **A reply cut off at the model's output cap counts as a refused try**
+  (`answer_too_long`). With no try left, the question ends
+  `not_supported`, not `unavailable` (#680).
+- **One retry after a mid-stream Bedrock server error**
+  (`serviceUnavailableException`, `internalServerException` or
+  `modelStreamErrorException`). It runs only while at least 20 seconds
+  of the question's deadline remain, and is logged as `model_retries`
+  (#680).
+- **The end log line says why a question got no answer:** each refused
+  try's codes (`refused`) and what stopped it (`stop`). Both are
+  Channel's own codes, never any text from the question or the data
+  (#680).
+
+### Meta
+
+- The v0.2.0 CHANGELOG section is headed with the version the pipeline
+  actually released (#676, #677).
+
+## v0.2.0 — 2026-12-31
 
 Adds the partner-ask path. A partner app's signed-in user can ask one
 question about the partner's own data. Channel answers with short

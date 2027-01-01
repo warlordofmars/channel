@@ -7,8 +7,10 @@
 2. :func:`build_ask_agent` builds a fresh Strands agent with exactly three
    tools (``map``, ``rows``, ``submit_answer``) and nothing else: no
    AgentCore memory or recall hook, no head summary, no summarising
-   conversation manager, no title or follow-up pass. It does not reuse the
-   chat path's ``build_agent``, which attaches those unconditionally.
+   conversation manager, no title or follow-up pass. Its one hook asks the
+   model once more when a turn's stream fails on Bedrock's side
+   (:class:`ServerErrorRetry`). It does not reuse the chat path's
+   ``build_agent``, which attaches those unconditionally.
 3. The agent runs in its own task. Its tools put each read's ``step`` on a
    queue, and the read waits until the answerer has yielded it, so a step
    always goes out before its read starts. Text the model writes, and
@@ -30,15 +32,23 @@ deadline or when the person goes away. The answerer then cancels the
 agent's task, which is awaiting the model, a read's network call or a
 step's turn to go out, so no tool runs after that.
 
-**Errors** (§8). A throttled or overloaded model is ``model_busy``. A read
+**Errors** (§8). A model turn whose stream fails on Bedrock's side is
+asked once more while the deadline leaves room (:class:`ServerErrorRetry`);
+if that fails too, the question ends as it would have without the retry.
+A throttled or overloaded model is ``model_busy``. A read
 that ends the question passes on its own code (``ask_off`` or
-``unavailable``). Anything else is ``unavailable``.
+``unavailable``). A reply cut off at the model's output cap
+(``MaxTokensReachedException``) is a refused try, not a failure: the model
+is told to shorten it while a try and a turn remain, and the question
+otherwise ends ``not_supported``. Anything else is ``unavailable``.
 
 **Logging** (rule 1.6). The answerer fills :attr:`AskContext.report` with
-the model, the read count and bytes, the tries, and tokens in and out, and
-the stream logs them once per question with the outcome it actually sent.
-Never a question, a turn, an argument, a row, a title, a value or the
-partner's wording.
+the model, the read count and bytes, the tries, tokens in and out,
+``refused``: each refused try's reason codes (``+`` within a try, ``/``
+between tries), and ``model_retries`` when a model turn was asked again.
+The stream adds ``stop`` and logs them once per question with the outcome
+it actually sent. Never a question, a turn, an argument, a row, a title, a
+value, a statement or the partner's wording.
 
 **Strands logs nothing here.** Strands logs model-chosen tool names at
 WARNING and tool arguments at DEBUG, and with no handler of its own a
@@ -54,17 +64,19 @@ import asyncio
 import json
 import logging
 import os
-from collections.abc import AsyncIterator, Callable, Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
 from botocore.config import Config as BotocoreConfig
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EventStreamError
 from strands import Agent
 from strands.agent.conversation_manager import NullConversationManager
+from strands.hooks import AfterModelCallEvent, HookProvider, HookRegistry
 from strands.models import BedrockModel, Model
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.agent import Limits
-from strands.types.exceptions import ModelThrottledException
+from strands.types.exceptions import MaxTokensReachedException, ModelThrottledException
 
 from channel.agents.chat_agent import resolve_model_id
 from channel.agents.recall import _defuse_recall_turn
@@ -75,7 +87,7 @@ from channel.partner_ask.recorder import MAX_TOTAL_STRUCTURED_BYTES, ReadRecorde
 from channel.partner_ask.request import AskRequest
 from channel.partner_ask.stream import AskContext
 from channel.partner_ask.swap import DEFAULT_LEAD, DEFAULT_LENGTH, Profile, Project
-from channel.partner_ask.tools import AskSession, build_ask_tools
+from channel.partner_ask.tools import CUT_OFF, AskSession, build_ask_tools
 
 logger = get_logger(__name__)
 
@@ -111,6 +123,17 @@ _CANCEL_WAIT_SECONDS = 5.0
 _BUSY_CODES = frozenset(
     {"throttlingexception", "serviceunavailableexception", "modelnotreadyexception"}
 )
+# botocore error codes, lower-cased, of a failure on Bedrock's side that arrives
+# inside ConverseStream's event stream (an ``EventStreamError``). botocore
+# retries a server error only before the stream starts, never one inside it.
+_STREAM_SERVER_CODES = frozenset(
+    {"serviceunavailableexception", "internalserverexception", "modelstreamerrorexception"}
+)
+# A model turn that failed so is asked once more, after a short pause, only
+# while at least this much of the question's deadline is left: room for the
+# turn and the rest of the answer, rather than a sure ``timed_out``.
+MODEL_RETRY_ROOM_SECONDS = 20.0
+_MODEL_RETRY_PAUSE_SECONDS = 0.5
 
 # --- the prompt (Channel's own wording) --------------------------------------------------
 
@@ -150,6 +173,8 @@ answers may hold at most {MAX_TOTAL_STRUCTURED_BYTES // 1024} KB in all, so read
 How to answer:
 - Call submit_answer with 1 to 8 statements. Each is one line of plain text, at most 400 \
 characters, with no web addresses and no markup.
+- For a long list, give the count and the few rows that matter, and let the answer be \
+partial. An answer too long to write at once is cut off, and counts as refused.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
 - List the facts each statement rests on, 1 to 16. Each fact names a read and a kind:
@@ -237,11 +262,58 @@ def bedrock_model(name: str) -> Model:
 _new_model: Callable[[str], Model] = bedrock_model
 
 
-def build_ask_agent(session: AskSession, profile: Profile, model: Model) -> Agent:
+class ServerErrorRetry(HookProvider):
+    """Asks the model once more when a turn's stream failed on Bedrock's side.
+
+    Strands' own seam for this: an ``AfterModelCallEvent`` callback that sets
+    ``retry``, after which Strands discards the failed response and calls the
+    model again with the same messages. A model call comes before any tool
+    the turn asks for, so no tool runs twice and no read is recorded twice.
+
+    Only an in-stream server error (:data:`_STREAM_SERVER_CODES`) is retried,
+    once per model turn, and only while the question's deadline (``ends_at``,
+    on the monotonic clock; None when unknown) leaves
+    :data:`MODEL_RETRY_ROOM_SECONDS`. Throttling keeps its own path: botocore
+    retries it once, and then it is ``model_busy``. ``retries`` counts the
+    retries asked for, for the question's log line.
+    """
+
+    def __init__(self, ends_at: float | None) -> None:
+        self.ends_at = ends_at
+        self.retries = 0
+        self._retried = False  # this model turn has had its retry
+
+    def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
+        registry.add_callback(AfterModelCallEvent, self.after_model_call)
+
+    async def after_model_call(self, event: AfterModelCallEvent) -> None:
+        if event.exception is None:
+            self._retried = False  # the turn is done; the next one may retry
+            return
+        if (
+            event.retry
+            or self._retried
+            or not _is_stream_server_error(event.exception)
+            or not self._has_room()
+        ):
+            return
+        self._retried = True
+        self.retries += 1
+        await asyncio.sleep(_MODEL_RETRY_PAUSE_SECONDS)
+        event.retry = True
+
+    def _has_room(self) -> bool:
+        return self.ends_at is None or self.ends_at - time.monotonic() >= MODEL_RETRY_ROOM_SECONDS
+
+
+def build_ask_agent(
+    session: AskSession, profile: Profile, model: Model, retry: ServerErrorRetry | None = None
+) -> Agent:
     """A fresh agent for one question, with exactly the three ask tools.
 
-    No hooks, no memory, no summariser: a null conversation manager, tools
-    run one at a time, and no Strands-level retry.
+    No memory, no summariser: a null conversation manager, tools run one at
+    a time, no Strands-level retry, and one hook only, ``retry`` (a fresh
+    :class:`ServerErrorRetry` with no deadline when none is given).
     """
     return Agent(
         model=model,
@@ -251,7 +323,7 @@ def build_ask_agent(session: AskSession, profile: Profile, model: Model) -> Agen
         conversation_manager=NullConversationManager(),
         tool_executor=SequentialToolExecutor(),
         retry_strategy=None,
-        hooks=[],
+        hooks=[retry or ServerErrorRetry(None)],
         name="channel-partner-ask",
     )
 
@@ -279,28 +351,58 @@ class _Outbox:
         return await self._queue.get()
 
 
-async def _drive(agent: Agent, prompt: str, outbox: _Outbox) -> None:
+async def _drive(agent: Agent, prompt: str, outbox: _Outbox, session: AskSession) -> None:
+    """Run the agent. A reply cut off at the output cap is a refused try: the
+    model is told to shorten it, with the turns it has left, while a try remains.
+
+    Strands has already put the cut-off reply in the conversation, its tool
+    calls turned to text and never run, so asking again is a plain next turn.
+    """
+    message, turns = prompt, MAX_TURNS
     try:
-        async for _event in agent.stream_async(prompt, limits=Limits(turns=MAX_TURNS)):
-            pass  # model text and tool events are never streamed (ADR-0012 §3)
+        while True:
+            try:
+                async for _event in agent.stream_async(message, limits=Limits(turns=turns)):
+                    pass  # model text and tool events are never streamed (ADR-0012 §3)
+                return
+            except MaxTokensReachedException:
+                turns = MAX_TURNS - agent.event_loop_metrics.cycle_count
+                if not session.cut_off(turns > 0):
+                    return
+                message = CUT_OFF
     finally:
         outbox.close()
 
 
-def _is_busy(failure: BaseException) -> bool:
-    """Whether the model was throttled or overloaded, anywhere in the exception chain."""
+def _chain(failure: BaseException) -> Iterator[BaseException]:
+    """``failure`` and every exception behind it, each once."""
     seen: set[int] = set()
     current: BaseException | None = failure
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, ModelThrottledException):
-            return True
-        if isinstance(current, ClientError):
-            code = str(current.response.get("Error", {}).get("Code", "")).lower()
-            if code in _BUSY_CODES:
-                return True
+        yield current
         current = current.__cause__ or current.__context__
-    return False
+
+
+def _code(failure: ClientError) -> str:
+    return str(failure.response.get("Error", {}).get("Code", "")).lower()
+
+
+def _is_busy(failure: BaseException) -> bool:
+    """Whether the model was throttled or overloaded, anywhere in the exception chain."""
+    return any(
+        isinstance(current, ModelThrottledException)
+        or (isinstance(current, ClientError) and _code(current) in _BUSY_CODES)
+        for current in _chain(failure)
+    )
+
+
+def _is_stream_server_error(failure: BaseException) -> bool:
+    """Whether a model call failed on Bedrock's side inside its event stream."""
+    return any(
+        isinstance(current, EventStreamError) and _code(current) in _STREAM_SERVER_CODES
+        for current in _chain(failure)
+    )
 
 
 def _failure_stop(task: asyncio.Task[None]) -> StreamStop | None:
@@ -324,13 +426,14 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
     outbox = _Outbox()
     recorder = ReadRecorder(ctx.reads, outbox.send, ctx.answered_reads)
     session = AskSession(recorder, tuple(ctx.swap.projects), ctx.request.station)
+    retry = ServerErrorRetry(ctx.ends_at)
     agent: Agent | None = None
     task: asyncio.Task[None] | None = None
     try:
         await ctx.reads.list_tools()
-        agent = build_ask_agent(session, ctx.swap.profile, _new_model(model_name))
+        agent = build_ask_agent(session, ctx.swap.profile, _new_model(model_name), retry)
         prompt = ask_prompt(ctx.request, ctx.swap.projects)
-        task = asyncio.create_task(_drive(agent, prompt, outbox))
+        task = asyncio.create_task(_drive(agent, prompt, outbox, session))
         while (item := await outbox.next()) is not None:
             step, sent = item
             yield step
@@ -342,7 +445,8 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
         if session.stop is not None:
             raise session.stop
         if session.passed is None:
-            raise failed or StreamStop("not_supported", "no answer passed the check")
+            why = "no answer passed the check" if session.tries else "no answer was submitted"
+            raise failed or StreamStop("not_supported", why)
         yield answer_event(session.passed.statements, recorder.reads)
     finally:
         if task is not None and not task.done():
@@ -361,3 +465,8 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
         )
+        # Each refused try's codes: Channel's own, never a statement's text.
+        if refused := session.refused_report():
+            ctx.report["refused"] = refused
+        if retry.retries:
+            ctx.report["model_retries"] = retry.retries
