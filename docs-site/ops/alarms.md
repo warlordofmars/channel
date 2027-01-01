@@ -201,7 +201,7 @@ occurrence**, like the alarm above, and for the same reason: the metric
 is sparse by design, and one occurrence is the whole event.
 
 It means the partner app answered Channel's swap with `client_invalid`
-(contract v1 §3, `docs/contracts/partner-ask-v1.md`). The shared secret
+(contract v1 §3, `docs/contracts/partner-ask-v2.md`). The shared secret
 Channel sent is missing or is not the one the partner issued. From that
 point **every** partner question fails as `unavailable`, so the app's
 users see "try again later" with no further detail.

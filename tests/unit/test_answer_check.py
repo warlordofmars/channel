@@ -29,6 +29,7 @@ from channel.partner_ask.answer_check import (
     Statement,
     check_answer,
 )
+from channel.partner_ask.recorder import answer_event
 from channel.partner_ask.swap import Project
 
 NOW = "2027-01-04T09:30:00-05:00"
@@ -204,9 +205,12 @@ def test_ok_answer_returns_parsed_statements() -> None:
         ],
     )
     assert_ok(result)
-    # Count statements come back with the sentence code wrote (#694).
+    # Count statements come back with the sentence code wrote (#694), each
+    # marking its read exact (contract v2 §7 (a), #705).
     assert result.statements == (
-        Statement("There are 2 reviews.", "project-a", (Fact("r2", "total", 2),)),
+        Statement(
+            "There are 2 reviews.", "project-a", (Fact("r2", "total", 2),), frozenset({"r2"})
+        ),
         Statement(
             "The note is dated 2027-01-04.", None, (Fact("r1", "clock", TODAY, field="today"),)
         ),
@@ -215,7 +219,12 @@ def test_ok_answer_returns_parsed_statements() -> None:
             None,
             (Fact("r2", "cell", "Mon 2027-01-11", row=ref(1), column="due"),),
         ),
-        Statement('2 reviews have status "open".', None, (Fact("r3", "count", 2, key="open"),)),
+        Statement(
+            '2 reviews have status "open".',
+            None,
+            (Fact("r3", "count", 2, key="open"),),
+            frozenset({"r3"}),
+        ),
     )
 
 
@@ -5960,9 +5969,6 @@ def test_a_partner_count_key_that_could_break_out_is_unwritable() -> None:
 @pytest.mark.parametrize(
     "read",
     [
-        rows_read(
-            "r2", [], args=_count_args({"field": "status", "op": "!=", "value": "open"}), total=0
-        ),
         rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared=True),
         rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared="3"),
         rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared=-3),
@@ -6079,9 +6085,10 @@ def test_a_number_word_inside_a_hyphenated_word_is_no_count() -> None:
     assert "count_in_text" in codes(check(stmt("One to-do is open.", facts[0]), reads=[read]))
 
 
-def test_the_count_unsure_reason_points_away_from_not_equal() -> None:
+def test_the_count_unsure_reason_no_longer_points_away_from_not_equal() -> None:
+    # #705: contract v2 §4.2 says != matches a row with nothing in the column.
     message = Reason("count_unsure", 1, None).message
-    assert "!=" in message and "= or in" in message
+    assert "!=" not in message and "= or in" in message
 
 
 @pytest.mark.parametrize(
@@ -6170,3 +6177,209 @@ def test_a_filter_another_filter_on_its_column_implies_is_not_said_twice() -> No
     assert _written(check(cstmt(), reads=[read])) == [
         '2 appointments have with containing "Sample" and have with "Dr. Sample".'
     ]
+
+
+# --- contract v2 (#705): != is the exact opposite of =, and exact counts and true ----------
+# --- maximums aren't partial --------------------------------------------------------------
+
+NOT_CLOSED = {"field": "status", "op": "!=", "value": "closed"}
+
+
+def test_v2_a_zero_under_not_equal_is_written_without_a_double_negative() -> None:
+    # §4.2 v2: a row with nothing in status matches != "closed", so a zero
+    # means every review has status "closed".
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    assert _written(check(cstmt(), reads=[read])) == ['No reviews have status other than "closed".']
+
+
+def test_v2_a_zero_under_not_equal_beside_other_filters_and_a_search() -> None:
+    read = rows_read("r2", [], args=_count_args(OPEN, NOT_CLOSED), total=0)
+    assert _written(check(cstmt(), reads=[read])) == [
+        'No reviews have status "open" and have status other than "closed".'
+    ]
+    searched = rows_read("r2", [], args=_count_args(NOT_CLOSED, text="login"), total=0)
+    assert _written(check(cstmt(), reads=[searched])) == [
+        'I found no review that says "login" and has status other than "closed".'
+    ]
+
+
+def test_v2_a_zero_under_not_equal_still_needs_every_row_compared() -> None:
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0, not_compared=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unsure"]
+    empty = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0, empty_columns=["status"])
+    assert codes(check(cstmt(), reads=[empty])) == ["count_unsure"]
+
+
+def _partial(result: CheckResult, *reads: RecordedRead) -> list[bool]:
+    """Each passed statement's ``partial``, as the answer event carries it."""
+    assert_ok(result)
+    return [out["partial"] for out in answer_event(result.statements, reads)["statements"]]
+
+
+# (a): a count statement, written by code from its read's own filter.
+
+
+def test_v2_a_count_from_an_incomplete_read_is_not_partial() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False)
+    result = check(cstmt(), reads=[read])
+    assert result.statements[0].exact_reads == frozenset({"r2"})
+    assert _partial(result, read) == [False]
+
+
+def test_v2_a_count_entry_from_an_incomplete_count_by_read_is_not_partial() -> None:
+    read = rows_read(
+        "r2",
+        COUNT_ROWS,
+        args=_count_args(count_by="status"),
+        complete=False,
+        counts=[{"value": "open", "rows": 7}],
+    )
+    assert _partial(check(cstmt(key="open"), reads=[read]), read) == [False]
+
+
+def test_v2_a_count_from_a_read_with_not_compared_stays_partial() -> None:
+    read = rows_read(
+        "r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False, not_compared=2
+    )
+    result = check(cstmt(), reads=[read])
+    assert _written(result) == ['At least 9 reviews have status "open".']
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+def test_v2_a_model_cannot_mark_a_read_exact() -> None:
+    read = rows_read("r2", REVIEWS, total=9, complete=False)
+    raw = stmt("It is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11"))
+    result = check({**raw, "exact_reads": ["r2"]}, reads=[read])
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+# (b): the first row of a sorted read, backing an order word.
+
+TOP = (
+    row(1, title="Fix login", status="open", due="Mon 2027-01-11", score=9, project="project-a"),
+    row(2, title="Update docs", status="open", due="Tue 2027-01-12", score=7, project="project-a"),
+)
+TOP_SCORE = cell("r2", 1, "score", 9)
+TOP_TITLE = cell("r2", 1, "title", "Fix login")
+
+
+def _top(sort: Any = ("-score",), rows: Any = TOP, total: Any = 9, **extra: Any) -> RecordedRead:
+    """An incomplete read of reviews sorted by ``sort``, with ``extra`` arguments."""
+    args = {"station": "station-a", "id": "table-a", "sort": list(sort), **extra}
+    return rows_read("r2", rows, args=args, total=total, complete=False)
+
+
+HIGHEST = stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE)
+
+
+@pytest.mark.parametrize(
+    ("statement", "read"),
+    [
+        pytest.param(HIGHEST, _top(), id="highest, sorted down, row 2 lower"),
+        pytest.param(
+            stmt("The score peaks at 9.", TOP_SCORE), _top(where=[]), id="bound word, empty where"
+        ),
+        pytest.param(
+            stmt("The lowest score is 7.", cell("r2", 2, "score", 7)),
+            _top(("score",), rows=(TOP[1], TOP[0])),
+            id="lowest, sorted up",
+        ),
+        pytest.param(
+            stmt("It has the best score, 9.", TOP_SCORE), _top(), id="either-way word, down"
+        ),
+        pytest.param(
+            stmt("It has the best score, 7.", cell("r2", 2, "score", 7)),
+            _top(("score", "-due"), rows=(TOP[1], TOP[0])),
+            id="either-way word, up, two sort columns",
+        ),
+        pytest.param(HIGHEST, _top(rows=TOP[:1], total=1), id="the only row"),
+        pytest.param(
+            stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE, TOP_SCORE),
+            _top(),
+            id="the same cell twice",
+        ),
+        pytest.param(
+            stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
+            _top(("-due",), rows=(TOP[1], TOP[0])),
+            id="latest date",
+        ),
+        pytest.param(
+            stmt('The best title is "Update docs".', cell("r2", 2, "title", "Update docs")),
+            _top(("-title",), rows=(TOP[1], TOP[0])),
+            id="text, different words",
+        ),
+    ],
+)
+def test_v2_a_true_maximum_is_not_partial(statement: dict[str, Any], read: RecordedRead) -> None:
+    result = check(statement, reads=[read])
+    assert result.statements[0].exact_reads == frozenset({"r2"})
+    assert _partial(result, read) == [False]
+
+
+def _tied(value: Any, second: Any) -> tuple[RecordedRead, dict[str, Any]]:
+    rows = (row(1, title="Fix login", score=value), row(2, title="Update docs", score=second))
+    return _top(rows=rows), stmt("It has the best score.", cell("r2", 1, "score", value))
+
+
+@pytest.mark.parametrize(
+    ("statement", "read"),
+    [
+        pytest.param(*reversed(_tied(9, 9)), id="a tie"),
+        pytest.param(*reversed(_tied(9, 9.0)), id="a tie, 9 and 9.0"),
+        pytest.param(*reversed(_tied("Zed", "zed ")), id="a tie, text by case and spacing"),
+        pytest.param(*reversed(_tied(True, False)), id="not a number or a text"),
+        pytest.param(*reversed(_tied(9, "8")), id="two kinds"),
+        pytest.param(*reversed(_tied(9, None)), id="nothing in row 2"),
+        pytest.param(*reversed(_tied(9, [8, 7])), id="several values in row 2"),
+        pytest.param(*reversed(_tied(None, 9)), id="nothing in row 1"),
+        pytest.param(HIGHEST, _top(rows=TOP[:1]), id="no second row, total 9"),
+        pytest.param(HIGHEST, _top(rows=TOP[:1], total=True), id="a total that is no number"),
+        pytest.param(HIGHEST, _top(where=[OPEN]), id="filtered"),
+        pytest.param(HIGHEST, _top(text="login"), id="searched"),
+        pytest.param(HIGHEST, _top(text=""), id="an empty search"),
+        pytest.param(
+            stmt('"Fix login" has score 9.', TOP_TITLE, TOP_SCORE), _top(), id="no order word"
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and "Update docs" has 7.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 2, "title", "Update docs"),
+                cell("r2", 2, "score", 7),
+            ),
+            _top(),
+            id="a cell from row 2 of the same read",
+        ),
+    ],
+)
+def test_v2_anything_short_of_a_true_maximum_stays_partial(
+    statement: dict[str, Any], read: RecordedRead
+) -> None:
+    result = check(statement, reads=[read])
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
+    # "highest" rests on r3, sorted down and complete; r2 is sorted up, and no
+    # ascending word takes its first row, so its incompleteness still counts.
+    down = rows_read("r3", TOP, args={"station": "station-a", "id": "table-a", "sort": ["-score"]})
+    up = _top(("score",), rows=(TOP[1], TOP[0]))
+    text = 'The highest score is 9, and "Update docs" has 7.'
+    facts = (
+        cell("r3", 1, "score", 9),
+        cell("r2", 2, "title", "Update docs"),
+        cell("r2", 2, "score", 7),
+    )
+    result = check(stmt(text, *facts), reads=[down, up])
+    assert result.statements[0].exact_reads == frozenset({"r3"})
+    assert _partial(result, down, up) == [True]
+
+
+def test_v2_each_statement_is_judged_on_its_own() -> None:
+    read = _top()
+    result = check(HIGHEST, stmt('"Fix login" has score 9.', TOP_TITLE, TOP_SCORE), reads=[read])
+    assert _partial(result, read) == [False, True]

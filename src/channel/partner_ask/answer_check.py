@@ -8,7 +8,7 @@ module accepts or refuses the whole answer before anything streams
 (contract v1 §7: nothing unchecked is ever streamed). There is no model
 in it. The rules are the design comment on #656, applied to the tool
 answers of contract §4 and the table facts of §5
-(``docs/contracts/partner-ask-v1.md``).
+(``docs/contracts/partner-ask-v2.md``).
 
 - **Pure.** No I/O, no logging, no clock reads (every date comes from a
   read's own clock, §4.3) and no randomness. Equal inputs give equal
@@ -86,9 +86,11 @@ How the text is read:
   kwh more than 20.", 'No reviews have status "closed".'). A text search
   is written as what it checks: 'holds every word of "fix login"'. "At
   least" leads when the read has any ``not_compared``; a zero then, over a
-  filtered column in ``empty_columns``, with an ``empty_columns`` it can't
-  read, or under a ``!=`` filter (rows with nothing there are left to the
-  partner), is ``count_unsure``. A zero from a text search keeps the humble
+  filtered column in ``empty_columns``, or with an ``empty_columns`` it
+  can't read, is ``count_unsure``. A ``!=`` matches a row with nothing in
+  the column (contract v2 §4.2), so a zero under it is every row and is
+  said with "other than" ('No reviews have status other than "closed".').
+  A zero from a text search keeps the humble
   form ('I found no review that says "x".'). A count statement with no
   declared project is read as about the project an earlier statement
   declared, as a pronoun would carry it.
@@ -1507,6 +1509,7 @@ _ROUGH_MARKS = re.compile(
 )
 _EST = re.compile(_WORD_BEFORE + r"[^\W\d_]{3,}est" + _WORD_AFTER, re.IGNORECASE)
 _EST_EXCEPTIONS = frozenset(EST_EXCEPTIONS)
+_DIRECTED_WORDS = frozenset(ASCENDING_WORDS + DESCENDING_WORDS)
 _CLAIM_WORD_EXCEPTIONS = _hyphened_any_of(CLAIM_WORD_EXCEPTIONS)
 # Two numbers, dates or times joined as a range ("3-6.5", "3 to 6.5",
 # "from Mon 2027-01-11 to Wed 2027-01-13"), read on a copy with every date
@@ -1627,11 +1630,19 @@ class Fact:
 
 @dataclass(frozen=True)
 class Statement:
-    """One parsed statement: its text, its declared project (an id or None) and its facts."""
+    """One parsed statement: its text, its declared project (an id or None) and its facts.
+
+    ``exact_reads`` names the reads whose ``complete: false`` does not make
+    this statement partial (contract v2 §7, #705): the read of a count
+    statement with no ``not_compared``, and a sorted read whose first row
+    backs an order word (:meth:`_StatementCheck.exact_reads`). Only the
+    check sets it, on a statement it passes; never the submission.
+    """
 
     text: str
     project: str | None
     facts: tuple[Fact, ...]
+    exact_reads: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1746,10 +1757,9 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "read to exactly what the question asks."
         ),
         "count_unsure": (
-            "counts no rows from a read that could not compare every row, that filtered on a "
-            "column no row holds anything in, or that used !=, which may leave out rows with "
-            "nothing in that column, so it can't say there are none. Read again with a filter "
-            "every row can be compared on: = or in on the values you mean."
+            "counts no rows from a read that could not compare every row, or that filtered on "
+            "a column no row holds anything in, so it can't say there are none. Read again with "
+            "a filter every row can be compared on: = or in on the values you mean."
         ),
         "count_unwritable": (
             "can't be written as a sentence: its read's filters are too long or hold text an "
@@ -1889,8 +1899,12 @@ def _check(
             if statement is None:
                 reasons.extend(shape)
                 continue
+            check = _StatementCheck(statement, position, context, inherited)
+            found = check.run()
+            reasons.extend(found)
+            if not found:
+                statement = dataclasses.replace(statement, exact_reads=check.exact_reads())
             statements.append(statement)
-            reasons.extend(_StatementCheck(statement, position, context, inherited).run())
         if statement.project is not None:
             inherited = statement.project
     # Before the cap, so a statement whose reasons were all cut never counts as passed.
@@ -2938,7 +2952,10 @@ def _count_statement(
     text, code = _count_text(cite.args, cite.result, fact)
     if code is not None:
         return None, [Reason(code, position, None)]
-    statement = Statement(text=text, project=project, facts=(fact,))
+    # v2 §7 (a): the total or entry counts every matching row, given or not,
+    # unless the read could not compare some of them.
+    exact = frozenset() if _truthy(cite.result.get("not_compared")) else frozenset({read_id})
+    statement = Statement(text=text, project=project, facts=(fact,), exact_reads=exact)
     check = _StatementCheck(statement, position, context, inherited)
     check.counted = True
     check._projects()
@@ -2974,12 +2991,9 @@ def _count_text(
         empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
         unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
         filtered = {where.get("field") for where in filters}
-        # "!=" over rows with nothing in the column is left to the partner:
-        # a zero under it can't say every row is so.
-        negated = any(
-            where.get("op") == "!=" and where.get("value") is not None for where in filters
-        )
-        if at_least or unreadable or negated or any(name in filtered for name in empty_names):
+        # No "!=" here: v2 §4.2 makes it the exact opposite of "=", so a row
+        # with nothing in the column matches it and a zero is every row (#705).
+        if at_least or unreadable or any(name in filtered for name in empty_names):
             return "", "count_unsure"
     # Only a column the read's answer bears out is named (see _column_names):
     # the model chose the arguments, and a made-up column is no column.
@@ -3035,7 +3049,7 @@ def _count_sentence(
     'I found no review that says "x".', or None for a filter it can't say."""
     humble = number == 0 and search is not None
     plural = number != 1 and not humble
-    conditions = [_filter_words(where, plural) for where in filters]
+    conditions = [_filter_words(where, plural, number == 0) for where in filters]
     if any(condition is None for condition in conditions):
         return None
     said = [condition for condition in conditions if condition is not None]
@@ -3054,8 +3068,15 @@ def _count_sentence(
     return f"{subject} {word} {' and '.join(said)}."
 
 
-def _filter_words(where: Mapping[str, Any], plural: bool) -> str | None:
-    """One filter as words ("have status open"), or None when it can't be said."""
+def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | None:
+    """One filter as words ("have status open"), or None when it can't be said.
+
+    ``zero``: the count is none, so a ``!=`` is said as "other than" rather
+    than a second "not" ("No reviews have status other than "closed"."). A
+    row with nothing there matches ``!=`` (v2 §4.2), so a count over none
+    says it too ("2 reviews do not have status "closed"."), and none of
+    them then means every row holds the value: "other than" says no less.
+    """
     # The field is a column the read bears out (checked before), so a text.
     field, op, value = str(where.get("field")), where.get("op"), where.get("value")
     name = " ".join(re.sub(r"[_.]+", " ", field).split())
@@ -3084,6 +3105,8 @@ def _filter_words(where: Mapping[str, Any], plural: bool) -> str | None:
     if op == "=":
         return f"{have} {name} {written}"
     if op == "!=":
+        if zero:
+            return f"{have} {name} other than {written}"
         return f"{'do' if plural else 'does'} not have {name} {written}"
     if op == "contains":
         return f"{have} {name} containing {written}"
@@ -3244,6 +3267,13 @@ class _StatementCheck:
             or self._claimed(_EITHER_WAY_BOUND)
             or self._est_claimed()
         )
+        # An order word that names no direction: the either-way words, less
+        # the "-est" words that name one ("highest" is only descending).
+        self.undirected = (
+            self._order_claimed(_EITHER_WAY)
+            or self._claimed(_EITHER_WAY_BOUND)
+            or self._est_claimed(directed=False)
+        )
         # What the text says, read with the check's own parsers, and a copy
         # with every number, date and time marked (see _JOINED).
         self._read_said()
@@ -3294,6 +3324,23 @@ class _StatementCheck:
         if not counted and (self._claimed(_COUNT_PHRASES) or self._counts_rows()):
             self.add("count_in_text")
         return self.reasons
+
+    def exact_reads(self) -> frozenset[str]:
+        """The reads whose ``complete: false`` a passed statement does not pass
+        on (contract v2 §7 (b)): each one it takes only first-row cells from,
+        backing one of its order words (see _backs_extreme)."""
+        directions: list[bool | None] = []
+        if self.ascending:
+            directions.append(False)
+        if self.descending:
+            directions.append(True)
+        if self.undirected:
+            directions.append(None)
+        return frozenset(
+            group[0].fact.read
+            for group in self._rows_groups()
+            if any(_backs_extreme(group, descending) for descending in directions)
+        )
 
     # --- what the statement lists ---
 
@@ -3731,10 +3778,12 @@ class _StatementCheck:
         """A word of ``pattern`` outside every name span."""
         return any(not self._named(*m.span()) for m in pattern.finditer(self.text))
 
-    def _est_claimed(self) -> bool:
-        """A word ending in "est" that EST_EXCEPTIONS does not hold, outside every name."""
+    def _est_claimed(self, *, directed: bool = True) -> bool:
+        """A word ending in "est" that EST_EXCEPTIONS does not hold, outside every
+        name; with ``directed`` False, nor one of the directed order words."""
+        skip = _EST_EXCEPTIONS if directed else _EST_EXCEPTIONS | _DIRECTED_WORDS
         return any(
-            m.group().casefold() not in _EST_EXCEPTIONS and not self._named(*m.span())
+            m.group().casefold() not in skip and not self._named(*m.span())
             for m in _EST.finditer(self.text)
         )
 
@@ -4139,6 +4188,59 @@ def _first_of_sort(cite: _Cite, descending: bool | None) -> bool:
         and isinstance(rows[0], Mapping)
         and rows[0].get("ref") == cite.fact.row
     )
+
+
+def _backs_extreme(group: list[_Cite], descending: bool | None) -> bool:
+    """Contract v2 §7 (b): every fact of ``group`` (one read's) is a cell of
+    its first row, one of them that row's cell in the first sort column
+    (``descending`` the direction, None either: see _first_of_sort), and
+    that row is the one extreme: the read has no ``where`` and no ``text``,
+    and its total is 1 or its second row's value there is another."""
+    first = group[0]
+    result, args = first.rows_result, first.args
+    rows = result.get("rows") if result is not None else None
+    if not (
+        isinstance(rows, (list, tuple))
+        and args.get("where") in (None, [], ())
+        and args.get("text") is None
+        and any(_first_of_sort(cite, descending) for cite in group)
+        and all(cite.fact.kind == "cell" and cite.fact.row == _first_ref(rows) for cite in group)
+    ):
+        return False
+    assert result is not None  # rows came from it
+    total = result.get("total")
+    if type(total) is int and total == 1:
+        return True
+    sort = args["sort"]  # _first_of_sort found a text first
+    column = sort[0].removeprefix("-")
+    return (
+        len(rows) > 1
+        and isinstance(rows[1], Mapping)
+        and _differs(_sort_value(rows[0], column), _sort_value(rows[1], column))
+    )
+
+
+def _first_ref(rows: Sequence[Any]) -> Any:
+    """The first row's ``ref``, or None."""
+    return rows[0].get("ref") if rows and isinstance(rows[0], Mapping) else None
+
+
+def _sort_value(row: Mapping[str, Any], column: str) -> Any:
+    """The row's one value in ``column``, or None when it has nothing there,
+    several values, or a list or object."""
+    values, _ = _reach(row, column)
+    if len(values) != 1 or _is_blank(values[0]) or isinstance(values[0], (list, tuple, Mapping)):
+        return None
+    return values[0]
+
+
+def _differs(a: Any, b: Any) -> bool:
+    """Two sort values that surely differ: two numbers by value, or two texts
+    by their words without regard to case. Anything else might be a tie."""
+    if isinstance(a, str) and isinstance(b, str):
+        return _norm(a) != _norm(b)
+    na, nb = _num(a), _num(b)
+    return na is not None and nb is not None and na != nb
 
 
 def _scope(result: Mapping[str, Any] | None) -> tuple[str | None, Any]:

@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The ask agent's read recorder, and the answer event built from its reads (#662).
 
 Every read the ask agent makes goes through one :class:`ReadRecorder`,
@@ -354,8 +354,10 @@ def answer_event(statements: Sequence[Statement], reads: Sequence[RecordedRead])
 
     Each statement's facts become its sources, no two alike, in the order
     the facts first name them. ``partial`` is true when any source is
-    incomplete. Raises ``ValueError`` if a fact can't be traced to a
-    recorded row, which a passed check rules out.
+    incomplete, except a source from a read the check marked exact for
+    that statement (contract v2 §7: ``Statement.exact_reads``). Raises
+    ``ValueError`` if a fact can't be traced to a recorded row, which a
+    passed check rules out.
     """
     by_id = {read.id: read for read in reads}
     out = []
@@ -365,6 +367,9 @@ def answer_event(statements: Sequence[Statement], reads: Sequence[RecordedRead])
             source = _source(fact, by_id)
             if source not in sources:
                 sources.append(source)
-        partial = any(source.get("complete") is False for source in sources)
+        partial = any(
+            source.get("complete") is False and source["read"] not in statement.exact_reads
+            for source in sources
+        )
         out.append({"text": statement.text, "partial": partial, "sources": sources})
     return {"type": "answer", "statements": out}
