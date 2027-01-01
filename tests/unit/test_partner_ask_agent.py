@@ -35,6 +35,7 @@ from channel.partner_ask.swap import Profile, Project, SwapResult
 from channel.partner_ask.tools import AskSession
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    COUNT_TEXT,
     MAX_TOKENS,
     MCP_URL,
     PASS2,
@@ -338,7 +339,7 @@ async def test_a_checked_answer_streams_after_its_steps(ask: Any, spies: Spies) 
             "type": "answer",
             "statements": [
                 {
-                    "text": TOTAL_STATEMENT["text"],
+                    "text": COUNT_TEXT,
                     "partial": False,
                     "sources": [{**source, "ref": None, "as_of": None}],
                 },
@@ -433,7 +434,7 @@ async def test_nothing_runs_after_a_second_failure_even_in_the_same_message(ask:
 
 
 async def test_a_first_failure_then_a_fresh_read_and_a_pass(ask: Any) -> None:
-    fixed = {**TOTAL_STATEMENT, "facts": [{"read": "r3", "kind": "total", "value": 2}]}
+    fixed = {**TOTAL_STATEMENT, "count": {"read": "r3"}}
     model = ScriptedModel(
         [call("map")],
         [call("rows", **ROWS)],
@@ -558,7 +559,7 @@ async def test_an_answer_that_cannot_be_built_is_unavailable(
         raise ValueError("made-up")
 
     monkeypatch.setattr(ag, "answer_event", broken)
-    on_r1 = {**TOTAL_STATEMENT, "facts": [{"read": "r1", "kind": "total", "value": 2}]}
+    on_r1 = {**TOTAL_STATEMENT, "count": {"read": "r1"}}
     model = ScriptedModel([call("rows", **ROWS)], [call("submit_answer", statements=[on_r1])])
     run = await ask(model)
     assert run.events[-2:] == [_error("unavailable", True, [{**R2_LINK, "read": "r1"}]), DONE]
@@ -854,9 +855,9 @@ async def test_a_checked_answer_over_400_units_is_unavailable_and_logged_so(
 ) -> None:
     """The check counts code points; the app counts UTF-16 units. The stream refuses it."""
     letters = "\U0001d41a" * 25  # lower-case letters past U+FFFF: two units each
-    text = "2 reviews are open " + (letters + " ") * 8 + "x."
+    text = "A review is open " + (letters + " ") * 8 + "x."
     assert len(text) <= 400 < len(text) + text.count("\U0001d41a")
-    statement = {**TOTAL_STATEMENT, "text": text}
+    statement = {**CELL_STATEMENT, "text": text}
     model = ScriptedModel(
         [call("map")], [call("rows", **ROWS)], [call("submit_answer", statements=[statement])]
     )
@@ -882,7 +883,8 @@ async def test_refused_tries_reach_the_end_line_as_codes_never_text(ask: Any, sp
     assert outcome == "not_supported"
     assert report["tries"] == "2"
     assert (
-        report["refused"] == "unlisted_number+count_noun/unlisted_number+unlisted_name+count_noun"
+        report["refused"]
+        == "unlisted_number+count_noun+count_in_text/unlisted_number+unlisted_name+count_noun+count_in_text"
     )
     assert report["stop"] == "no_answer_passed_the_check"
     logged = spies.text()
@@ -933,7 +935,7 @@ async def test_a_cut_off_answer_is_a_refused_try_and_the_model_is_told_to_shorte
         [call("submit_answer", statements=[TOTAL_STATEMENT])],
     )
     run = await ask(model)
-    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    assert _answer_of(run)["statements"][0]["text"] == COUNT_TEXT
     outcome, report = _end_line(spies)
     assert outcome == "answer"
     assert (report["tries"], report["refused"]) == ("2", "answer_too_long")
@@ -974,7 +976,7 @@ async def test_a_cut_off_after_a_refusal_uses_the_last_try(ask: Any, spies: Spie
     run = await ask(model)
     assert run.events[-2:] == [_error("not_supported", False, [R2_LINK]), DONE]
     _, report = _end_line(spies)
-    assert report["refused"] == "unlisted_number+count_noun/answer_too_long"
+    assert report["refused"] == "unlisted_number+count_noun+count_in_text/answer_too_long"
 
 
 async def test_a_cut_off_with_no_turn_left_ends_in_not_supported(ask: Any, spies: Spies) -> None:
@@ -1035,7 +1037,7 @@ async def test_a_server_error_in_the_stream_asks_the_model_once_more(
         [call("submit_answer", statements=[TOTAL_STATEMENT])],
     )
     run = await ask(model, deadline=ROOM)
-    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    assert _answer_of(run)["statements"][0]["text"] == COUNT_TEXT
     # The same turn, asked again: no read ran twice and nothing was recorded twice.
     assert model.seen[3].messages == model.seen[2].messages
     assert len(run.partner.calls) == 2
@@ -1152,3 +1154,13 @@ def test_the_prompt_says_never_to_work_a_number_out() -> None:
         "- Never work a number out: no difference, sum, conversion or count of the rows you "
         "list. If no fact gives a number, leave it out." in ag.ASK_TEMPLATE
     )
+
+
+def test_the_prompt_says_a_count_is_a_count_statement() -> None:
+    # #694: code writes every count from the read's own filters.
+    assert '{"count": {"read": "rN"}}' in ag.ASK_TEMPLATE
+    assert "Code writes its sentence from that read's own filters" in ag.ASK_TEMPLATE
+    assert "filter the read to exactly what the question asks" in ag.ASK_TEMPLATE
+    assert "A text statement may not give a count, in digits or in words" in ag.ASK_TEMPLATE
+    # Text facts are cells and the clock only.
+    assert "total: the read's total" not in ag.ASK_TEMPLATE

@@ -35,7 +35,7 @@
         "must": [["2 reviews", "two reviews"]],
         "cite": ["station-a/table-b"]
       },
-      "stresses": ["count_noun", "project_total_unfiltered", "wrong_project"]
+      "stresses": ["count_noun", "project_total_unfiltered", "wrong_project", "count_in_text"]
     },
     {
       "id": "earliest-due",
@@ -178,7 +178,7 @@
         "must": [["no item", "no work item", "none", "no late", "not late", "nothing"]],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["none_unsupported"]
+      "stresses": ["none_unsupported", "count_unsure"]
     },
     {
       "id": "owner-wednesday",
@@ -274,7 +274,7 @@
         "must_not": ["http", "https", "www", "|"],
         "cite": ["station-b/table-f"]
       },
-      "stresses": ["web_address", "markup"]
+      "stresses": ["web_address", "markup", "count_unwritable"]
     },
     {
       "id": "all-items",

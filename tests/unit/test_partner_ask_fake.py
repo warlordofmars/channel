@@ -861,11 +861,8 @@ async def test_a_checked_answer_streams_from_the_fake_through_the_route(
         "columns": ["status"],
     }
     statements = [
-        {
-            "text": "6 items are open.",
-            "project": "project-a",
-            "facts": [{"read": "r2", "kind": "total", "value": 6}],
-        },
+        # A count statement: code writes its sentence from r2's filter (#694).
+        {"count": {"read": "r2"}, "project": "project-a"},
         {
             "text": "An item is open.",
             "project": "project-a",
@@ -900,7 +897,7 @@ async def test_a_checked_answer_streams_from_the_fake_through_the_route(
     }
     assert events[2]["statements"] == [
         {
-            "text": "6 items are open.",
+            "text": '6 items have status "open".',
             "partial": False,
             "sources": [{**source, "ref": None, "as_of": None}],
         },

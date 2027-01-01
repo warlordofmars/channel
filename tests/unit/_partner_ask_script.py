@@ -324,14 +324,12 @@ class ScriptedModel(Model):
 
 # --- submissions for the #656 check against the answers above -----------------------
 # Kept plainly inside or plainly outside the check's rules, since its rule set is
-# still being tightened: digits with a matching total and the table's own row word,
-# a lower-case cell value, and a number no fact lists.
+# still being tightened: a count statement, which code words from the read (#694),
+# a lower-case cell value, and a total cited in text (refused since #694).
 
-TOTAL_STATEMENT: dict[str, Any] = {
-    "text": "2 reviews are open.",
-    "project": "project-a",
-    "facts": [{"read": "r2", "kind": "total", "value": 2}],
-}
+TOTAL_STATEMENT: dict[str, Any] = {"count": {"read": "r2"}, "project": "project-a"}
+# What code writes for TOTAL_STATEMENT over r2 read with ROWS (no filter, total 2).
+COUNT_TEXT = "There are 2 reviews."
 CELL_STATEMENT: dict[str, Any] = {
     "text": "A review is open.",
     "project": "project-a",

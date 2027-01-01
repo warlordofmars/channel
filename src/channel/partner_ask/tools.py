@@ -84,7 +84,8 @@ SUBMIT_DESCRIPTION = (
     "Submit your answer. This is the only way to answer: text written outside this call "
     "is never shown. Plain code checks every statement against this question's reads "
     "before anything is shown. If the answer is refused, you get the reasons and one "
-    "more try."
+    'more try. Give a count, or that there are none, only as a count statement, {"count": '
+    '{"read": "rN"}}: code writes its sentence from that read\'s own filters.'
 )
 
 _OPS = ["=", "!=", "<", "<=", ">", ">=", "in", "contains"]
@@ -160,10 +161,27 @@ SUBMIT_SCHEMA: dict[str, Any] = {
     "properties": {
         "statements": {
             "type": "array",
-            "description": "1 to 8 statements, in the order to show them.",
+            "description": (
+                "1 to 8 statements, in the order to show them. Each is a text statement "
+                "(text, project, facts) or a count statement (count, project)."
+            ),
             "items": {
                 "type": "object",
                 "properties": {
+                    "count": {
+                        "type": "object",
+                        "description": (
+                            "A count statement, instead of text and facts: code writes the "
+                            "sentence from this read's total and its own filters."
+                        ),
+                        "properties": {
+                            "read": {"type": "string", "description": "A rows read id, like r2."},
+                            "key": {
+                                "description": "For a count_by read: the counts entry's value."
+                            },
+                        },
+                        "required": ["read"],
+                    },
                     "text": {
                         "type": "string",
                         "description": (
@@ -185,16 +203,12 @@ SUBMIT_SCHEMA: dict[str, Any] = {
                             "type": "object",
                             "properties": {
                                 "read": {"type": "string", "description": "A read id, like r2."},
-                                "kind": {
-                                    "type": "string",
-                                    "enum": ["cell", "total", "count", "clock"],
-                                },
+                                "kind": {"type": "string", "enum": ["cell", "clock"]},
                                 "row": {"type": "string", "description": "cell: the row's ref."},
                                 "column": {
                                     "type": "string",
                                     "description": "cell: the column, dotted for a nested one.",
                                 },
-                                "key": {"description": "count: the counts entry's value."},
                                 "field": {
                                     "type": "string",
                                     "enum": ["now", "today", "weekday"],
@@ -206,7 +220,7 @@ SUBMIT_SCHEMA: dict[str, Any] = {
                         },
                     },
                 },
-                "required": ["text", "project", "facts"],
+                "required": ["project"],
             },
         }
     },

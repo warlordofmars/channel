@@ -23,6 +23,7 @@ from channel.partner_ask.recorder import ReadRecorder
 from channel.partner_ask.swap import Project
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    COUNT_TEXT,
     MCP_URL,
     PASS2,
     TOTAL_STATEMENT,
@@ -297,7 +298,7 @@ async def test_a_passing_answer_ends_the_turn_at_once() -> None:
     assert (status, text) == ("success", tl.PASSED)
     assert rig.session.passed is not None and rig.session.passed.ok
     assert [s.text for s in rig.session.passed.statements] == [
-        TOTAL_STATEMENT["text"],
+        COUNT_TEXT,
         CELL_STATEMENT["text"],
     ]
     assert rig.session.finished and rig.stopped
@@ -319,7 +320,7 @@ async def test_a_first_refusal_returns_the_reasons_and_allows_one_more_try() -> 
     rig.agent.cancel.assert_not_called()
     # It may read again, and then pass.
     await rig.run("rows", **ROWS)
-    fixed = {**TOTAL_STATEMENT, "facts": [{"read": "r3", "kind": "total", "value": 2}]}
+    fixed = {**TOTAL_STATEMENT, "count": {"read": "r3"}}
     assert (await rig.run("submit_answer", statements=[fixed]))[1] == tl.PASSED
     assert rig.session.tries == 2
 
@@ -359,7 +360,7 @@ async def test_no_try_after_the_question_ended() -> None:
 async def test_a_statement_may_not_cite_an_earlier_turn_or_a_read_never_made() -> None:
     rig = Rig()
     await _two_reads(rig)
-    forged = {**TOTAL_STATEMENT, "facts": [{"read": "r7", "kind": "total", "value": 2}]}
+    forged = {**TOTAL_STATEMENT, "count": {"read": "r7"}}
     status, text = await rig.run("submit_answer", statements=[forged])
     assert status == "error"
     assert text.startswith(tl.REFUSED_ONCE)
@@ -393,9 +394,10 @@ async def test_each_refused_try_keeps_its_codes_in_check_order() -> None:
     await _two_reads(rig)
     await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
     await rig.run("submit_answer", statements="not a list")
-    # "99 reviews" cites a total of 2: the check's order puts unlisted_number first.
-    assert rig.session.refusals == [("unlisted_number", "count_noun"), ("shape",)]
-    assert rig.session.refused_report() == "unlisted_number+count_noun/shape"
+    # "99 reviews" cites a total of 2: the check's order puts unlisted_number first,
+    # and a total in text is count_in_text (#694).
+    assert rig.session.refusals == [("unlisted_number", "count_noun", "count_in_text"), ("shape",)]
+    assert rig.session.refused_report() == "unlisted_number+count_noun+count_in_text/shape"
 
 
 async def test_a_passed_try_records_no_refusal() -> None:
@@ -426,12 +428,13 @@ def test_a_cut_off_after_the_question_ended_counts_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "passes"),
-    [("Which reviews have a status over 5?", True), (None, False)],
+    ("question", "codes"),
+    [
+        ("Which reviews have a status over 5?", ("count_in_text",)),
+        (None, ("unlisted_number", "count_in_text")),
+    ],
 )
-async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
-    question: str | None, passes: bool
-) -> None:
+async def test_the_question_reaches_the_check(question: str | None, codes: tuple[str, ...]) -> None:
     rig = Rig()
     rig.session.question = question
     await rig.run("rows", **ROWS, where=[{"field": "status", "op": ">", "value": 5}])
@@ -440,9 +443,11 @@ async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
         "project": "project-a",
         "facts": [{"read": "r1", "kind": "total", "value": 2}],
     }
-    status, text = await rig.run("submit_answer", statements=[statement])
-    assert (text == tl.PASSED) is passes
-    assert (status == "success") is passes
+    status, _ = await rig.run("submit_answer", statements=[statement])
+    # #694: a total in text is refused either way; only the question's cutoff
+    # lets the check read the 5 as the fixed wording rather than an unlisted number.
+    assert status == "error"
+    assert rig.session.refusals == [codes]
 
 
 # --- scored round 1: say which statements passed -----------------------------------------
@@ -479,3 +484,14 @@ def test_the_passed_text_names_positions_only_and_leaves_the_choice_to_the_model
         "you may send just those, unchanged."
     )
     assert tl.passed_text((1, 2, 4)).startswith("Statements 1, 2 and 4 passed the check.")
+
+
+def test_submit_answer_offers_count_statements_and_text_facts_of_cells_and_the_clock() -> None:
+    item = tl.SUBMIT_SCHEMA["properties"]["statements"]["items"]
+    assert item["required"] == ["project"]
+    assert item["properties"]["count"]["required"] == ["read"]
+    assert set(item["properties"]["count"]["properties"]) == {"read", "key"}
+    fact = item["properties"]["facts"]["items"]
+    assert fact["properties"]["kind"]["enum"] == ["cell", "clock"]
+    assert "key" not in fact["properties"]
+    assert '{"count": {"read": "rN"}}' in tl.SUBMIT_DESCRIPTION
