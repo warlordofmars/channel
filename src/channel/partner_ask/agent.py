@@ -173,7 +173,8 @@ answers may hold at most {MAX_TOTAL_STRUCTURED_BYTES // 1024} KB in all, so read
 How to answer:
 - Call submit_answer with 1 to 8 statements. Each is one line of plain text, at most 400 \
 characters, with no web addresses and no markup.
-- For a long list, give the count and the few rows that matter, and let the answer be \
+- For a long list, give the count as a count statement and at most five rows that matter, \
+and let the answer be \
 partial. An answer may cite at most 40 facts in all: one too long to write at once is cut \
 off, and counts as refused.
 - To give a count, or to say there are none, send a count statement instead of text: \

@@ -93,7 +93,10 @@ How the text is read:
   Nothing the model or the partner chose may add a claim to the sentence:
   every text value and the search are quoted, written exactly as compared
   (no spacing tidied away), and one holding a quote mark (or a letter that
-  looks like one, or two apostrophes) or a sentence break, or over
+  looks like one, or two apostrophes) or a sentence break (a title's full
+  stop before a name, "Dr. Sample", or a suffix's at the value's end, "Elm
+  St.", is none: VALUE_TITLES and VALUE_SUFFIXES, in their own case), or
+  over
   MAX_FILTER_VALUE_CHARS, is refused; a filtered column must be one the
   read's answer bears out and a plain name; the row words must be plain
   nouns (one to three words of letters, none of ROW_WORD_STOPS or a
@@ -107,8 +110,11 @@ How the text is read:
   cites a ``total`` or a ``count`` fact, or says a count in words
   (COUNT_PHRASES: "several", "a few", "many", ...), or puts a number or a
   word of COUNTING_BEFORE_ROWS ("some", "the one") within two words before
-  a table's row word, wherever that number came from, is ``count_in_text``.
-  A count word inside the written text of a cited value is that value's.
+  a table's row word, wherever that number came from, is ``count_in_text``;
+  a word of HYPHEN_COMPOUNDS ("one-off"), or a number joined by a real
+  hyphen to a word of HYPHEN_UNITS ("a 2-day trip"), is none; a dash is
+  no hyphen. A count
+  word inside the written text of a cited value is that value's.
   The rules below that rest on a cited total (counts, "at least", none,
   the word-search form, the cutoff form, project totals) still run on a
   text statement, for defense in depth, but it is refused either way.
@@ -174,7 +180,8 @@ How the text is read:
   said is read loosely, by the check's own parsers: digits with either
   sign, number words, ISO and written dates, and times with or without am
   or pm. Whether a cell names its row is read strictly: the number itself,
-  a date it holds, or its text whole, word for word and in its own case.
+  a date it holds, or its text whole, word for word (in its own case when
+  shorter than four characters, in any case otherwise).
   No other of those rows may share what the text matched ("open" on every
   row, or one written "January 2" for two years' rows, names none), and
   the values being compared name nothing. A row whose own text in that
@@ -1441,6 +1448,44 @@ def _hyphened_any_of(phrases: Sequence[str], after: str = _WORD_AFTER) -> re.Pat
 
 _OTHER_ROWS = _hyphened_any_of(OTHER_ROWS_WORDS)
 _COUNT_PHRASES = _hyphened_any_of(COUNT_PHRASES)
+# Channel owns these lists: hyphened words that hold a number word but give
+# no count ("one-off"), and units a number may be hyphened to ("a 2-day
+# trip"). Only a real hyphen joins them (ASCII, U+2010 or U+2011), never a
+# dash or a minus.
+HYPHEN_COMPOUNDS = ("one-off", "one-time", "one-way", "one-day", "single-use", "two-way")
+HYPHEN_UNITS = (
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "year",
+    "mile",
+    "km",
+    "metre",
+    "meter",
+    "foot",
+    "inch",
+    "pound",
+    "kg",
+    "lb",
+    "page",
+    "step",
+    "star",
+    "point",
+    "person",
+    "seat",
+    "room",
+    "bed",
+    "door",
+    "piece",
+    "pack",
+    "litre",
+    "liter",
+)
+_REAL_HYPHENS = "-\u2010\u2011"
+_JOINED_WORD = re.compile(r"[^\W\d_]+")
 # "Only" opening a sentence ("Only Fix login is open.").
 _ONLY_FIRST = re.compile(r"(?:^|[.!?;:]\s+)(only)" + _WORD_AFTER, re.IGNORECASE)
 _ASCENDING_BOUND = _hyphened_any_of(ASCENDING_BOUND_WORDS)
@@ -1699,9 +1744,10 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "read to exactly what the question asks."
         ),
         "count_unsure": (
-            "counts no rows from a read that could not compare every row, or that filtered "
-            "on a column no row holds anything in, so it can't say there are none. Read again "
-            "with a filter every row can be compared on."
+            "counts no rows from a read that could not compare every row, that filtered on a "
+            "column no row holds anything in, or that used !=, which may leave out rows with "
+            "nothing in that column, so it can't say there are none. Read again with a filter "
+            "every row can be compared on: = or in on the values you mean."
         ),
         "count_unwritable": (
             "can't be written as a sentence: its read's filters are too long or hold text an "
@@ -2824,6 +2870,14 @@ _NUMBER_OPS = {"<": "less than", "<=": "at most", ">": "more than", ">=": "at le
 MAX_FILTER_VALUE_CHARS = 80
 MAX_NAME_CHARS = 40
 _BREAKS_OUT = re.compile("[\"\u201c\u201d\u02b9-\u02bf\u02ee]|''|[.!?;:](?:\\s|$)")
+# Channel owns these lists: abbreviations whose full stop ends no sentence in a
+# quoted value, read in their own case. A title's, only before a name that is
+# no claim word ("Dr. Sample", not "Dr. All"); a suffix's, only at the end of
+# the value ("Elm St.", not "Elm St. All reviews are closed").
+VALUE_TITLES = ("Mr", "Mrs", "Ms", "Dr", "Prof", "St", "Mt")
+VALUE_SUFFIXES = ("St", "Mt", "Ave", "Rd", "Jr", "Sr")
+_TITLE = re.compile(_WORD_BEFORE + "(" + "|".join(VALUE_TITLES) + r")\.(?=\s+([^\W\d_][\w'\-]*))")
+_SUFFIX_AT_END = re.compile(_WORD_BEFORE + "(" + "|".join(VALUE_SUFFIXES) + r")\.$")
 _PLAIN_NAME = re.compile(r"[^\W_][\w'\- ]*")
 _TEXT_OPS = {"<": "before", "<=": "on or before", ">": "after", ">=": "on or after"}
 
@@ -3072,13 +3126,24 @@ def _plain_noun(word: str) -> bool:
     return not any(part in ROW_WORD_STOPS or part in NUMBER_WORDS for part in parts)
 
 
+def _excuse_title(match: re.Match[str]) -> str:
+    """A title without its full stop, when the word after it is a name: capital,
+    and no word of ROW_WORD_STOPS."""
+    name = match.group(2)
+    if name[:1].isupper() and name.casefold() not in ROW_WORD_STOPS:
+        return match.group(1)
+    return match.group(0)
+
+
 def _quoted(text: str) -> str | None:
     """A text the model or the partner chose, quoted, or None when it could
     break out of its quotes, read as a sentence of its own, or run long."""
     # Only a value written exactly as it is compared: no spacing to tidy away.
     if text != " ".join(text.split()) or len(text) > MAX_FILTER_VALUE_CHARS:
         return None
-    if _BREAKS_OUT.search(text):
+    # A title's or a suffix's full stop ends no sentence (VALUE_TITLES).
+    excused = _SUFFIX_AT_END.sub(r"\1", _TITLE.sub(_excuse_title, text))
+    if _BREAKS_OUT.search(excused):
         return None
     return f'"{text}"'
 
@@ -3102,7 +3167,10 @@ class _StatementCheck:
         self.reasons: list[Reason] = []
         # One copy of the text for every word and phrase rule: NFKC, with every
         # dash as "-". Positions below are positions in this copy.
-        text = _dashes(_nfkc(statement.text))
+        # The NFKC text before dashes become "-": same length, so positions
+        # match; a hyphen is told from a dash here (_hyphen_compound).
+        self.nfkc_text = _nfkc(statement.text)
+        text = _dashes(self.nfkc_text)
         self.text = text
         self.quotes = [match.group()[1:-1] for match in _QUOTE.finditer(text)]
         # Quoted words are checked as quotes, and never again as numbers, dates
@@ -3580,6 +3648,8 @@ class _StatementCheck:
         }
         tokens = _tokens(self.text)
         for index, token in enumerate(tokens):
+            if self._hyphen_compound(token):
+                continue  # "one-off", "a 2-day trip"
             counting = token.text.casefold() in COUNTING_BEFORE_ROWS or (
                 _token_number(tokens, index) is not None
             )
@@ -3590,6 +3660,20 @@ class _StatementCheck:
             ):
                 return True
         return False
+
+    def _hyphen_compound(self, token: _Token) -> bool:
+        """The token and the word a real hyphen joins to it are a word of
+        HYPHEN_COMPOUNDS, or a number and a word of HYPHEN_UNITS."""
+        end = token.end
+        if end >= len(self.nfkc_text) or self.nfkc_text[end] not in _REAL_HYPHENS:
+            return False
+        joined = _JOINED_WORD.match(self.nfkc_text, end + 1)
+        if joined is None:
+            return False
+        word = joined.group().casefold()
+        if f"{token.text.casefold()}-{word}" in HYPHEN_COMPOUNDS:
+            return True
+        return token.kind == "number" and word in HYPHEN_UNITS
 
     def _name_spans(self) -> list[tuple[int, int]]:
         """Where the text writes a cited value, a cited cell's column name (as
@@ -3790,7 +3874,8 @@ class _StatementCheck:
         """What the text writes of ``value``, as keys that two rows share when
         the text matched one thing for both: the number; each date it holds,
         by the ISO date written or the written date's place in the text; and,
-        when ``strict``, its text whole, word for word and in its own case."""
+        when ``strict``, its text whole, word for word (in its own case under
+        four characters)."""
         keys: set[Any] = set()
         number = _num(value)
         if number is not None:
@@ -3809,8 +3894,11 @@ class _StatementCheck:
             written_text = _dashes(_nfkc(text)).strip()
             if strict and written_text:
                 pattern = r"\s+".join(re.escape(word) for word in written_text.split())
-                if re.search(_WORD_BEFORE + pattern + _WORD_AFTER, self.text):
-                    keys.add(("text", written_text))
+                # From four characters a name matches whatever its case ("a
+                # dentist check-up"); a shorter one ("A") only in its own.
+                flags = re.IGNORECASE if len(written_text) >= 4 else 0
+                if re.search(_WORD_BEFORE + pattern + _WORD_AFTER, self.text, flags):
+                    keys.add(("text", written_text.casefold()))
         return keys
 
     def _superlatives(self) -> None:

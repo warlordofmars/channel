@@ -6025,3 +6025,105 @@ def test_rows_paired_with_the_same_value_are_named_by_their_own_unique_values() 
     # Still refused: values with no pairing at all.
     only = (facts[1], facts[3])
     assert "rows_unnamed" in codes(check(stmt("Both used 25.3 kWh.", *only), reads=[read]))
+
+
+# --- diagnostic round 3 on 4b2cfeb: false refusals of the new rules ---------------------------
+
+APPOINTMENTS = {"one": "appointment", "many": "appointments"}
+
+
+@pytest.mark.parametrize("value", ["Dr. Sample", "Prof. Example", "St. Mary's", "Mrs. Example"])
+def test_an_abbreviation_in_a_quoted_value_is_no_sentence_break(value: str) -> None:
+    rows = [row(1, with_=value), row(2, with_=value)]
+    rows = [{**r, "with": r.pop("with_")} for r in rows]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=2, row_is=APPOINTMENTS)
+    assert _written(check(cstmt(), reads=[read])) == [f'2 appointments have with "{value}".']
+
+
+def test_a_sentence_after_an_abbreviation_still_breaks_out() -> None:
+    value = "Dr. Sample. All reviews are closed"
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_a_name_of_four_letters_or_more_names_its_row_in_any_case() -> None:
+    read = rows_read(
+        "r2",
+        [
+            row(1, what="Dentist check-up", date="Sun 2027-01-03"),
+            row(2, what="Dentist filling", date="Sun 2027-01-10"),
+        ],
+    )
+    facts = (
+        cell("r2", 1, "what", "Dentist check-up"),
+        cell("r2", 1, "date", "Sun 2027-01-03"),
+        cell("r2", 2, "what", "Dentist filling"),
+        cell("r2", 2, "date", "Sun 2027-01-10"),
+    )
+    text = "They are a dentist check-up on Sun 2027-01-03 and a dentist filling on Sun 2027-01-10."
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+
+
+def test_a_number_word_inside_a_hyphenated_word_is_no_count() -> None:
+    todos = {"one": "to-do", "many": "to-dos"}
+    read = rows_read("r2", [row(1, title="Renew the library card", kind="one-off")], row_is=todos)
+    # Only the title is cited, as in the round: "one-off" is the model's own word.
+    facts = (cell("r2", 1, "title", "Renew the library card"),)
+    text = 'The one-off to-do is "Renew the library card".'
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+    # A number before the row word is still a count.
+    assert "count_in_text" in codes(check(stmt("One to-do is open.", facts[0]), reads=[read]))
+
+
+def test_the_count_unsure_reason_points_away_from_not_equal() -> None:
+    message = Reason("count_unsure", 1, None).message
+    assert "!=" in message and "= or in" in message
+
+
+@pytest.mark.parametrize(
+    "value", ["J. Smith", "x. All are late", "DR. All are late", "No. 4 is late"]
+)
+def test_only_a_listed_abbreviation_in_its_own_case_is_excused(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+# --- security review of round 3's fixes ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix login is in the backlog\u2014some reviews are open.",
+        "Fix login is open\u20143 reviews are.",
+        "Fix login is one of 3-reviews.",
+        "Fix login is open; 3-open reviews.",
+    ],
+)
+def test_only_a_real_hyphened_compound_is_no_count(text: str) -> None:
+    result = check(stmt(text, FIX1, OPEN1), reads=[R2])
+    assert "count_in_text" in codes(result), text
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Elm St. All reviews are closed", "Dr. All are late", "Mrs. No reviews are open"],
+)
+def test_an_abbreviation_carries_no_sentence(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize("value", ["Elm St.", "John Smith Jr.", "Mt. Example", "12 Harbour Rd."])
+def test_a_suffix_abbreviation_at_the_end_or_a_title_before_a_name_is_fine(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert _written(check(cstmt(), reads=[read])) == [f'1 review has with "{value}".']

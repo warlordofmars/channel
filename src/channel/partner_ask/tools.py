@@ -283,8 +283,8 @@ CUT_OFF = (
     "Your last reply was cut off: it was longer than you may write at once, so nothing "
     "was checked or shown, and it counts as a refused answer. Call submit_answer once "
     "more with at most 8 short statements and 40 facts in all. For a long list, give the "
-    "count and the few "
-    "rows that matter, and let the answer be partial. That is your last try."
+    "count as a count statement and at most five rows that matter, and let the answer be "
+    "partial. That is your last try."
 )
 
 
