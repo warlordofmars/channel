@@ -5652,8 +5652,9 @@ def test_a_count_statement_rests_on_a_rows_read_this_question_made(
         {"count": {}, "project": None},
         {"count": {"read": "x2"}, "project": None},
         {"count": {"read": "r2"}, "project": 3},
-        {"count": {"read": "r2"}},
         {"count": {"read": "r2"}, "project": None, "text": "2 reviews."},
+        {"count": {"read": "r2"}, "project": None, "text": ""},
+        {"count": {"read": "r2"}, "project": None, "facts": "x"},
         {"count": {"read": "r2"}, "project": None, "facts": [total("r2", 2)]},
         {"count": {"read": "r2", "key": {"a": 1}}, "project": None},
     ],
@@ -6127,3 +6128,45 @@ def test_a_suffix_abbreviation_at_the_end_or_a_title_before_a_name_is_fine(value
     where = {"field": "with", "op": "=", "value": value}
     read = rows_read("r2", rows, args=_count_args(where), total=1)
     assert _written(check(cstmt(), reads=[read])) == [f'1 review has with "{value}".']
+
+
+# --- diagnostic round 4 on 1de1076: a count statement's shape, and an implied filter --------
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"count": {"read": "r2"}},
+        {"count": {"read": "r2"}, "project": None, "text": None},
+        {"count": {"read": "r2"}, "project": None, "facts": []},
+        {"count": {"read": "r2"}, "project": None, "facts": None, "text": None},
+    ],
+)
+def test_a_count_statement_may_leave_out_its_project_and_carry_empty_text_or_facts(
+    statement: dict[str, Any],
+) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2)
+    result = check(statement, reads=[read])
+    assert _written(result) == ['2 reviews have status "open".']
+    assert result.statements[0].project is None
+
+
+def test_a_filter_another_filter_on_its_column_implies_is_not_said_twice() -> None:
+    appointments = [
+        {"ref": "station-a/table-a/1", "with": "Dr. Sample"},
+        {"ref": "station-a/table-a/2", "with": "Dr. Sample"},
+    ]
+    contains = {"field": "with", "op": "contains", "value": "Dr. Sample"}
+    equals = {"field": "with", "op": "=", "value": "Dr. Sample"}
+    read = rows_read(
+        "r2", appointments, args=_count_args(contains, equals), total=2, row_is=APPOINTMENTS
+    )
+    assert _written(check(cstmt(), reads=[read])) == ['2 appointments have with "Dr. Sample".']
+    # A contains with another value is a filter of its own, and is said.
+    other = {"field": "with", "op": "contains", "value": "Sample"}
+    read = rows_read(
+        "r2", appointments, args=_count_args(other, equals), total=2, row_is=APPOINTMENTS
+    )
+    assert _written(check(cstmt(), reads=[read])) == [
+        '2 appointments have with containing "Sample" and have with "Dr. Sample".'
+    ]
