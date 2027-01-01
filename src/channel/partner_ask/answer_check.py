@@ -177,8 +177,11 @@ How the text is read:
   a date it holds, or its text whole, word for word and in its own case.
   No other of those rows may share what the text matched ("open" on every
   row, or one written "January 2" for two years' rows, names none), and
-  the values being compared name nothing. A cell from the first row of a
-  sorted read is named by its order, though it still counts toward a
+  the values being compared name nothing. A row whose own text in that
+  column (a date, a title) no other of those rows shares is named by it
+  when another of its cells is given beside it ("Wed 2026-12-23 used 25.3
+  kWh"); a bare number never names its row that way. A cell from the
+  first row of a sorted read is named by its order, though it still counts toward a
   joined range. A joined range may carry units ("3 kWh to 6.5 kWh", "$3 to
   $6.5", "3% to 6.5%"). A range or a summary for one project is also held
   to the project rule, like an order word.
@@ -3688,11 +3691,26 @@ class _StatementCheck:
             # A cell from the first row of a sorted read is named by its order.
             rows = {cite.fact.row for cite in cites if not _first_of_sort(cite, None)}
             keys = {ref: self._name_keys(str(ref), column) - compared for ref in rows}
+            # What each row's own cell in this column says, for a pairing. Only
+            # a text (a date, a title) can name its row this way: a bare number
+            # names nothing ("The open ones score 6.5 and 3").
+            own: dict[Any, set[Any]] = {}
+            for cite in cites:
+                said = self._said_keys(cite.fact.value, strict=False)
+                own.setdefault(cite.fact.row, set()).update(
+                    said if _num(cite.fact.value) is None else set()
+                )
             for ref in rows:
                 others: set[Any] = set()
+                theirs: set[Any] = set()
                 for other in rows - {ref}:
                     others |= keys[other]
-                if not keys[ref] - others:
+                    theirs |= own.get(other, set())
+                # Named by a value of its own no other of these rows shares, or
+                # paired: its own text here is unique, and it is given beside
+                # another cell of its row ("Wed 2026-12-23 used 25.3 kWh").
+                paired = bool(own.get(ref, set()) - theirs) and bool(keys[ref])
+                if not (keys[ref] - others or paired):
                     self.add("rows_unnamed")
                     return
 

@@ -174,7 +174,8 @@ How to answer:
 - Call submit_answer with 1 to 8 statements. Each is one line of plain text, at most 400 \
 characters, with no web addresses and no markup.
 - For a long list, give the count and the few rows that matter, and let the answer be \
-partial. An answer too long to write at once is cut off, and counts as refused.
+partial. An answer may cite at most 40 facts in all: one too long to write at once is cut \
+off, and counts as refused.
 - To give a count, or to say there are none, send a count statement instead of text: \
 {{"count": {{"read": "rN"}}}}, with "key" for one entry of a count_by read. Code writes its \
 sentence from that read's own filters, so filter the read to exactly what the question \
@@ -191,6 +192,8 @@ first row.
 - Never work a number out: no difference, sum, conversion or count of the rows you list. \
 If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.
+- Say nothing about rows no fact cites: not what they hold, not that they are missing.
+- Name a row the way a person knows it (its title, name or date), never by an id.
 - Answer only what the question asks. Add no count, total or remark it did not ask for: \
 each is checked like the rest, and one that fails refuses the whole answer.
 - If what you read can't answer the question, don't call submit_answer.
