@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """Unit tests for ``channel.partner_ask.answer_check`` (#656).
 
 The answer check accepts or refuses a ``submit_answer`` call before
@@ -4667,3 +4667,52 @@ def test_a_question_that_asks_the_opposite_sets_no_cutoff(question: str) -> None
         question=question,
     )
     assert result.ok is False
+
+
+# --- scored round 1: the comparison in words, and statements that passed ------------------
+
+
+def test_the_cutoff_form_reason_asks_for_the_comparison_in_words() -> None:
+    # A retry wrote the comparison as ">", the filter's op: the reason now says words.
+    message = Reason("cutoff_form", 1, None).message
+    assert "<total> <row word> have <column> <comparison> <limit>" in message
+    assert "comparison in words" in message and "never a symbol" in message
+    for phrase in ac.CUTOFF_WORDS:
+        assert phrase in message
+
+
+@pytest.mark.parametrize("text", ["225 days have kwh > 20.", "225 days have kwh >20."])
+def test_a_cutoff_said_with_a_symbol_is_refused(text: str) -> None:
+    result = check(stmt(text, total("r2", 225)), reads=[_cutoff_read(OVER_20_KWH)], question=ASKED)
+    assert result.ok is False
+    assert "cutoff_form" in codes(result)
+
+
+_PASSING = stmt("2 reviews are open.", total("r2", 2))
+_REFUSED = stmt("99 reviews are open.", total("r2", 2))
+
+
+def test_a_refused_result_names_the_statements_that_drew_no_reason() -> None:
+    assert_ok(check(_PASSING, reads=[R2]))
+    result = check(_PASSING, _REFUSED, _PASSING, reads=[R2])
+    assert result.ok is False
+    assert result.passed == (1, 3)
+    assert check(_REFUSED, reads=[R2]).passed == ()
+
+
+def test_a_passed_result_names_every_statement() -> None:
+    assert check(_PASSING, _PASSING, reads=[R2]).passed == (1, 2)
+
+
+def test_no_statement_passed_when_the_answer_as_a_whole_is_refused() -> None:
+    assert check_answer({"statements": "text"}, [R2], PROJECTS, None).passed == ()
+    assert check_answer({"statements": [_PASSING] * 9}, [R2], PROJECTS, None).passed == ()
+
+
+def test_a_statement_whose_reasons_were_cut_by_the_cap_never_counts_as_passed() -> None:
+    # Two reasons each (a read never made, twice): six statements fill the cap.
+    unmade = stmt("It is open.", total("r9", 1), total("r9", 2))
+    result = check(*[unmade] * 7, _PASSING, reads=[R2])
+    assert len(result.reasons) == ac.MAX_REASONS
+    assert 7 not in {reason.statement for reason in result.reasons}
+    assert result.passed == (8,)

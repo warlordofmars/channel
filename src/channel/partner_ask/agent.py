@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The partner ask agent (#662, ADR-0012 Decisions 1, 3 and 4).
 
 :func:`ask_answerer` fills the stream's answerer seam for one question:
@@ -187,6 +187,8 @@ facts. Name a count only with the table's own word for its rows (row_is). Say th
 none only from a read filtered with where whose total is 0. Words like next, latest or \
 highest need a read sorted that way, citing its first row.
 - Answer with what you read. Never offer to look further.
+- Answer only what the question asks. Add no count, total or remark it did not ask for: \
+each is checked like the rest, and one that fails refuses the whole answer.
 - If what you read can't answer the question, don't call submit_answer.
 - Plain code checks the answer. If it is refused, you get the reasons, and you may read \
 again and submit once more.
