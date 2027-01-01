@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The plain-code answer check for a partner-ask answer (#656).
 
 The model answers a partner-ask question only by calling ``submit_answer``
@@ -73,12 +73,86 @@ How the text is read:
   ("half", "thousands"), a date, a month or a weekday, and nothing is
   taken from ``about`` or a description. A column of a read the statement
   does not cite lists nothing.
+- **A cutoff the person's own question sets may be said back, in one
+  fixed wording only.** The wording is "<total> <row word> have <column>
+  <comparison> <limit>", case ignored, with an optional "At least" before
+  it and "No" (or "0") for a total of 0: "225 days have kwh more than 20."
+  It passes only when all of these hold:
+  - the statement cites one fact, the total of a ``rows`` read with
+    exactly one ``where`` filter and no word search;
+  - that filter compares a number with >, >=, < or <=;
+  - the wording names that filter's column (as written, or with "_", "-"
+    and "." as spaces), a phrase of CUTOFF_WORDS for its op, and its value;
+  - the column's name holds no word of CUTOFF_COLUMN_STOPS and no digit,
+    camel-case pieces included, so spelled out it can't turn the wording
+    around ("floor_no more than 20" would read as at most 20);
+  - the question sets the same op and value (any words of CUTOFF_WORDS
+    for that op, right before the number), with no unit (nothing after the
+    number but the end of the sentence) or a unit that is a whole part of
+    the column's name ("°f" counts as "f"; "Wh" is no part of "kWh"); a
+    number followed by anything else, or by "degrees", sets no cutoff;
+  - the question holds no word of CUTOFF_TURNS and no contraction ending
+    in "n't", with or without its apostrophe ("didnt").
+
+  Anywhere else, a number equal to a cutoff the question sets is
+  ``cutoff_form``, whose reason gives the wording, and never listed. Free
+  wording was tried twice and let false claims through each time (a
+  second cutoff said but never filtered, "in total" read as a sum, a
+  column whose name is an ordinary word, a unit no word of the column
+  bears, a clause saying the opposite), so none is allowed.
+- **"none of the" names the rows right after it.** "None" followed by
+  "of", one word of NONE_OF_DETERMINERS and the table's row word ("none
+  of the orders") names those rows, as "no orders" does.
 - **Claims of none and of every row need the same support**: "none" words,
   the universal words (all, every, each, both, neither, "none of", "any
-  of") and any cited total or count of 0 all need a total of 0 from a read
-  filtered by a column, with nothing uncompared and no empty column. The
-  honest way to say "every review is open" is "No review is closed",
-  citing a total of 0 from a read filtered on status = closed.
+  of"), the words for the rows a statement does not cite (OTHER_ROWS_WORDS:
+  "the rest", remaining, other, else, "the only", alone, always, ..., and
+  "Only" opening a sentence) and any cited total or count of 0 all need a
+  total of 0 from a read filtered by a column, with nothing uncompared and
+  no empty column. The honest way to say "every review is open" is "No
+  review is closed", citing a total of 0 from a read filtered on status =
+  closed.
+- **Bounds and ranges are order claims.** A bound every row keeps to, or
+  a word for the highest or lowest ("peaked at", "up to", "as low as", "3
+  or more", "and lower", "leads", any superlative ending in "est") is the
+  highest or lowest value said another way, so it needs the same support:
+  a cited cell in the first row of a read sorted by that column, that way.
+  A range needs both ends, a sorted read each way: a range word ("ranged
+  from", "between", "varied"), or two numbers, dates or times joined by
+  "to", "through", "until" or a dash ("3-6.5", "from Mon 2027-01-11 to Wed
+  2027-01-13") when the statement says cells of one column from several
+  rows. A range word over one row's own values ("Its range is 3-5", every
+  fact a cell of that row) claims nothing about other rows.
+- **Values from several rows of one column need each row named**
+  (``rows_unnamed``): when the text says numbers, dates or times that are
+  cells of one column from two or more rows, each of those rows needs
+  another cited cell of its own that names it ("Fix login is due Mon
+  2027-01-11 and Update docs Tue 2027-01-12"). "The scores are 3 and 6.5"
+  names no row, so it reads as a claim about the scores. Whether a cell is
+  said is read loosely, by the check's own parsers: digits with either
+  sign, number words, ISO and written dates, and times with or without am
+  or pm. Whether a cell names its row is read strictly: the number itself,
+  a date it holds, or its text whole, word for word and in its own case.
+  No other of those rows may share what the text matched ("open" on every
+  row, or one written "January 2" for two years' rows, names none), and
+  the values being compared name nothing. A cell from the first row of a
+  sorted read is named by its order, though it still counts toward a
+  joined range. A joined range may carry units ("3 kWh to 6.5 kWh", "$3 to
+  $6.5", "3% to 6.5%"). A range or a summary for one project is also held
+  to the project rule, like an order word.
+- **Nothing may describe the rows as a whole** (``summary_unsupported``):
+  what they mostly, usually or on average are, a pattern, a trend, a rate
+  ("per", "a day", "daily", "/day"), or a rough amount ("about 20", "~20",
+  "20-ish"). No fact can show it.
+- **A word of the newer lists inside a name is part of that name.** A word
+  of OTHER_ROWS_WORDS, the bound, range and summary lists, or a word
+  ending in "est", written inside the text of a cited value or of a cited
+  cell's column name ("Auth spike", "3 hours remaining" from a column
+  hours_remaining), or inside a phrase of CLAIM_WORD_EXCEPTIONS ("up to
+  date"), is not a claim. Only a cell the read bears out counts: a column
+  cited with a null value names nothing. So is a rough amount a cited value states word
+  for word. The older lists (none, universal, order words) keep reading
+  every word.
 - **"No" that answers the question gives no count.** "No" starting a
   sentence with a mark right after it ("No, there are none", "No. There
   are none", or a dash set off by spaces: "No - there are none"; never a
@@ -108,7 +182,29 @@ How the text is read:
 
 Known gaps, left to CH-6's test set:
 
-- a wrong link between two correct facts, and advice phrased as fact;
+- a wrong link between two correct facts, and advice phrased as fact:
+  "3 reviews are open" citing the total of a read that never filtered on
+  status, or "Scores are rising" citing a row whose trend column says
+  rising, or a range's ends taken from two columns of one row;
+- a claim about many rows with none of Channel's words for one. Two
+  reviews of the claim-word lists (after diagnostic round 1 on bfdb82a)
+  closed many wordings each time and found more, the pattern the cutoff
+  wording showed, so these are left to code-written claims instead:
+  - a generic plural ("Reviews score 6.5", "Scores held at 6.5", "The
+    scores were uniform at 6.5", "Everything scores 6.5");
+  - a bound by a comparison word ("Scores stayed under 6.5", "did not go
+    above", "at least 3", "3+", ">= 3", "just under", "north of");
+  - words for the rows as a whole that no list holds ("commonly", "on the
+    whole", "standard", "apiece", "across the board");
+  - a comparison between two cited rows ("Monday used more than Tuesday");
+- an order, bound or range word is met by any cited cell from the first
+  row of a sorted read, not only one of the column it speaks of, and the
+  number the statement says need not be that cell's; a read filtered
+  before it was sorted meets it too, though it says nothing of the rows
+  the filter left out;
+- a claim word of the newer lists inside a cited value's text is read as
+  part of that value, even where the statement generalises it ("Days were
+  mostly sunny" from one row's "Mostly sunny");
 - a relevant row the model never read;
 - a project named by a word in no list, and a person's name in lower case;
 - a name that starts a sentence, or follows "a.m." or another abbreviation
@@ -145,8 +241,16 @@ Known right answers refused, by design:
 - a statement that restates a read's filter value or threshold: no filter
   value of any kind is ever listed, since the model chose it, so "225 days
   used more than 20 kWh" (filtered on ``kwh > 20``) and "There are no
-  orders from Zed Quill" (filtered on that customer) are both refused. Say
-  the number from a value the statement cites instead, or leave it out.
+  orders from Zed Quill" (filtered on that customer) are both refused. A
+  cutoff the person's question sets may be said back only in the one
+  fixed wording above ("225 days have kwh more than 20."). Otherwise say
+  the number from a value the statement cites, or leave it out;
+- "none of the other orders" and "none of the closed orders": only one
+  word may stand between "none of" and the rows it names;
+- "the other review, Update docs" and "the rest score 3" refer to a cited
+  row, and are refused as claims about the rows not cited; "2 reviews are
+  open overall" is refused for "overall"; "Only 2 reviews are open" for
+  "Only".
 
 Every word list here is Channel's own (contract §3: Channel keeps its own
 list of the general words), and lives in this module.
@@ -157,7 +261,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import unicodedata
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -192,6 +296,7 @@ REASON_CODES = (
     "map_not_source",
     "fact_mismatch",
     "unlisted_number",
+    "cutoff_form",
     "unlisted_date",
     "unlisted_name",
     "unlisted_quote",
@@ -200,6 +305,8 @@ REASON_CODES = (
     "none_unsupported",
     "word_search_none",
     "superlative_unsupported",
+    "summary_unsupported",
+    "rows_unnamed",
     "relative_day",
     "weekday_mismatch",
     "left_out_number",
@@ -306,6 +413,83 @@ ORDINAL_WORDS: Mapping[str, int] = MappingProxyType(
 UNLISTABLE_NUMBER_WORDS = ("half", "majority", "minority", "double", "triple")
 # Channel owns this list: words that render a count of 0.
 ZERO_WORDS = ("no", "zero", "none")
+# Channel owns these lists: words right before a number that make it a
+# cutoff, by the ``where`` op each means, and words that make a question set
+# no cutoff at all ("no more than 20", "didn't go over 20"). A cutoff the
+# person's question sets may be said back only in one fixed wording (see the
+# module docstring).
+CUTOFF_WORDS: Mapping[str, str] = MappingProxyType(
+    {
+        "more than": ">",
+        "greater than": ">",
+        "over": ">",
+        "above": ">",
+        "at least": ">=",
+        "less than": "<",
+        "fewer than": "<",
+        "under": "<",
+        "below": "<",
+    }
+)
+CUTOFF_TURNS = (
+    "no",
+    "not",
+    "never",
+    "none",
+    "nothing",
+    "neither",
+    "nor",
+    "without",
+    "except",
+    "excluding",
+    "exclude",
+    "apart",
+    "besides",
+    "other",
+    "outside",
+    "fail",
+    "fails",
+    "failed",
+    "cannot",
+    "dont",
+    "doesnt",
+    "didnt",
+    "isnt",
+    "arent",
+    "wasnt",
+    "werent",
+    "hasnt",
+    "havent",
+    "hadnt",
+    "wont",
+    "cant",
+    "couldnt",
+    "wouldnt",
+    "shouldnt",
+)
+# Channel owns this list: words a column's name may not hold for the fixed
+# wording to name it, since spelled out in the sentence they would turn it
+# around or add a claim ("floor_no more than 20" reads as at most 20).
+CUTOFF_COLUMN_STOPS = frozenset(
+    {
+        *CUTOFF_TURNS,
+        *(word for phrase in CUTOFF_WORDS for word in phrase.split()),
+        "or",
+        "and",
+        "most",
+        "all",
+        "every",
+        "each",
+        "any",
+        "only",
+        "zero",
+    }
+)
+# Words after a number that give it no unit a column could bear.
+_NO_UNIT_WORDS = frozenset({"degree", "degrees", "deg"})
+# Channel owns this list: the words that may follow "none of" before the rows
+# it names ("none of the orders").
+NONE_OF_DETERMINERS = ("the", "your", "my", "our")
 # Channel owns these lists: magnitude words. Each is an unlisted number unless
 # a listed text value holds that word. The scale words count anywhere ("a
 # hundred", "hundreds of"); the short suffixes only right after a number
@@ -362,6 +546,32 @@ NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
 # Channel owns this list: words that claim something of every row. They need
 # the same support as a claim of none.
 UNIVERSAL_WORDS = ("all", "every", "each", "both", "neither", "none of", "any of")
+# Channel owns this list: words that claim something of the rows a statement
+# does not cite ("the rest", "the only one"). They need the same support as a
+# claim of none. Like every list below, a word of it inside the text of a
+# cited value or a cited cell's column name is part of that name ("3 hours
+# remaining" from a column hours_remaining), not a claim.
+OTHER_ROWS_WORDS = (
+    "the rest",
+    "rest of",
+    "remaining",
+    "remainder",
+    "leftover",
+    "leftovers",
+    "other",
+    "others",
+    "else",
+    "besides",
+    "unlike",
+    "the only",
+    "only one",
+    "the sole",
+    "alone",
+    "solely",
+    "exclusively",
+    "always",
+    "throughout",
+)
 
 # Channel owns these lists: words that claim an order. Ascending means
 # smallest or earliest first; descending means largest or latest first.
@@ -379,6 +589,38 @@ ASCENDING_WORDS = (
     "shortest",
     "least recent",
 )
+# Channel owns these lists: a bound every row keeps to, or a word for the
+# highest or lowest ("peaked at", "as low as", "3 or more", "leads"). Each is
+# the highest or lowest value said another way, so it needs the same support.
+ASCENDING_BOUND_WORDS = (
+    "bottomed out",
+    "bottoms out",
+    "bottom out",
+    "bottoming out",
+    "as low as",
+    "as little as",
+    "as few as",
+    "as early as",
+    "no less than",
+    "no fewer than",
+    "no earlier than",
+    "or more",
+    "or higher",
+    "or above",
+    "or over",
+    "or greater",
+    "or later",
+    "and more",
+    "and higher",
+    "and above",
+    "and over",
+    "and up",
+    "and later",
+    "a low of",
+    "the low was",
+    "the low is",
+    "lows",
+)
 DESCENDING_WORDS = (
     "latest",
     "newest",
@@ -393,6 +635,82 @@ DESCENDING_WORDS = (
     "farthest",
     "furthest",
 )
+DESCENDING_BOUND_WORDS = (
+    "peak",
+    "peaks",
+    "peaked",
+    "peaking",
+    "topped out",
+    "tops out",
+    "top out",
+    "topping out",
+    "maxed out",
+    "maxes out",
+    "spike",
+    "spikes",
+    "spiked",
+    "spiking",
+    "up to",
+    "as high as",
+    "as much as",
+    "as many as",
+    "as late as",
+    "no more than",
+    "no later than",
+    "or less",
+    "or fewer",
+    "or lower",
+    "or below",
+    "or under",
+    "or earlier",
+    "exceed",
+    "exceeds",
+    "exceeded",
+    "exceeding",
+    "and less",
+    "and fewer",
+    "and lower",
+    "and below",
+    "and under",
+    "and earlier",
+    "capped",
+    "cap of",
+    "a high of",
+    "the high was",
+    "the high is",
+    "highs",
+    "tops",
+    "topped",
+    "leads",
+    "unmatched",
+    "unrivaled",
+    "unrivalled",
+    "unbeaten",
+)
+# Channel owns this list: words for a place in an order, either way.
+EITHER_WAY_BOUND_WORDS = ("runner-up", "runner up", "second place", "last place")
+# Channel owns this list: words that say where the values of many rows start
+# and end. A range needs both ends: the first row of a read sorted each way.
+RANGE_WORDS = (
+    "range",
+    "ranges",
+    "ranged",
+    "ranging",
+    "span",
+    "spans",
+    "spanned",
+    "spanning",
+    "between",
+    "vary",
+    "varies",
+    "varied",
+    "varying",
+    "fluctuate",
+    "fluctuates",
+    "fluctuated",
+    "fluctuating",
+    "anywhere from",
+)
 EITHER_WAY_WORDS = (
     "best",
     "worst",
@@ -402,6 +720,187 @@ EITHER_WAY_WORDS = (
     "than any",
     "than all",
     "any other",
+)
+# Channel owns this list: words that describe the rows as a whole (what they
+# mostly or on average are, a pattern, a trend, a rate, a rough amount). No
+# fact can show that, so a statement holding one is refused. "rose" is read
+# only in lower case (SUMMARY_LOWER_CASE), so a person named Rose is not a trend.
+SUMMARY_WORDS = (
+    "mostly",
+    "usually",
+    "usual",
+    "typically",
+    "typical",
+    "generally",
+    "in general",
+    "normally",
+    "often",
+    "rarely",
+    "seldom",
+    "sometimes",
+    "frequently",
+    "regularly",
+    "occasionally",
+    "largely",
+    "mainly",
+    "primarily",
+    "predominantly",
+    "on average",
+    "average",
+    "averages",
+    "averaged",
+    "averaging",
+    "median",
+    "pattern",
+    "patterns",
+    "cycle",
+    "cycles",
+    "cycled",
+    "cycling",
+    "cyclical",
+    "repeating",
+    "repeats",
+    "trend",
+    "trends",
+    "trending",
+    "rising",
+    "rises",
+    "risen",
+    "falling",
+    "fell",
+    "fallen",
+    "increasing",
+    "increases",
+    "increased",
+    "decreasing",
+    "decreases",
+    "decreased",
+    "growing",
+    "grows",
+    "grew",
+    "declining",
+    "declines",
+    "declined",
+    "steady",
+    "steadily",
+    "stable",
+    "consistent",
+    "consistently",
+    "overall",
+    "tend",
+    "tends",
+    "tended",
+    "notable",
+    "notably",
+    "unusual",
+    "unusually",
+    "outlier",
+    "outliers",
+    "approximately",
+    "the mean",
+    "mean of",
+    "per",
+    "roughly",
+    "or so",
+    "avg",
+    "as a rule",
+    "by and large",
+    "routinely",
+    "ordinarily",
+    "chiefly",
+    "norm",
+    "normal",
+    "par",
+    "rise",
+    "climb",
+    "climbs",
+    "climbed",
+    "climbing",
+    "increase",
+    "increasingly",
+    "grow",
+    "jump",
+    "jumps",
+    "jumped",
+    "jumping",
+    "improve",
+    "improves",
+    "improved",
+    "improving",
+    "decrease",
+    "decline",
+    "drop",
+    "drops",
+    "dropped",
+    "dropping",
+    "dip",
+    "dips",
+    "dipped",
+    "dipping",
+    "plateau",
+    "plateaus",
+    "plateaued",
+    "hover",
+    "hovers",
+    "hovered",
+    "hovering",
+    "worsen",
+    "worsened",
+    "worsening",
+    "per day",
+    "per week",
+    "per month",
+    "per year",
+    "per hour",
+    "a day",
+    "a week",
+    "a month",
+    "a year",
+    "an hour",
+    "daily",
+    "weekly",
+    "monthly",
+    "yearly",
+    "hourly",
+    "annually",
+)
+SUMMARY_LOWER_CASE = ("rose",)
+# A rough amount: one of these right before a number, in digits or in words.
+ROUGH_WORDS = ("about", "around", "close to", "some", "near", "nearly", "almost", "approx")
+# Channel owns this list: phrases that hold a word of the lists above and
+# claim nothing of the rows ("up to date").
+CLAIM_WORD_EXCEPTIONS = ("up to date", "dropped off", "drop off", "drops off", "as per")
+# Channel owns this list: words ending in "est" that are not superlatives.
+# Every other word of three letters or more before "est" is read as one
+# ("strongest", "busiest"), and needs a read sorted either way.
+EST_EXCEPTIONS = (
+    "arrest",
+    "attest",
+    "behest",
+    "bequest",
+    "conquest",
+    "contest",
+    "detest",
+    "digest",
+    "divest",
+    "earnest",
+    "forest",
+    "harvest",
+    "honest",
+    "inquest",
+    "interest",
+    "invest",
+    "manifest",
+    "midwest",
+    "modest",
+    "northwest",
+    "priest",
+    "protest",
+    "request",
+    "southwest",
+    "suggest",
+    "tempest",
+    "unrest",
 )
 
 # Channel owns these lists: time relative to a read's clock. Days by offset
@@ -831,6 +1330,52 @@ _UNIVERSAL = _any_of(UNIVERSAL_WORDS)
 _ASCENDING = _any_of(ASCENDING_WORDS)
 _DESCENDING = _any_of(DESCENDING_WORDS)
 _EITHER_WAY = _any_of(EITHER_WAY_WORDS)
+
+
+def _hyphened_any_of(phrases: Sequence[str], after: str = _WORD_AFTER) -> re.Pattern[str]:
+    """As _any_of, with spaces or hyphens between a phrase's words ("up-to")."""
+    longest_first = sorted(phrases, key=len, reverse=True)
+    body = "|".join(
+        r"[\s-]+".join(re.escape(word) for word in phrase.replace("-", " ").split())
+        for phrase in longest_first
+    )
+    return re.compile(f"{_WORD_BEFORE}(?:{body}){after}", re.IGNORECASE)
+
+
+_OTHER_ROWS = _hyphened_any_of(OTHER_ROWS_WORDS)
+# "Only" opening a sentence ("Only Fix login is open.").
+_ONLY_FIRST = re.compile(r"(?:^|[.!?;:]\s+)(only)" + _WORD_AFTER, re.IGNORECASE)
+_ASCENDING_BOUND = _hyphened_any_of(ASCENDING_BOUND_WORDS)
+_DESCENDING_BOUND = _hyphened_any_of(DESCENDING_BOUND_WORDS)
+_EITHER_WAY_BOUND = _hyphened_any_of(EITHER_WAY_BOUND_WORDS)
+_RANGE = _hyphened_any_of(RANGE_WORDS)
+_SUMMARY = _hyphened_any_of(SUMMARY_WORDS)
+_SUMMARY_LOWER = re.compile(
+    _WORD_BEFORE + "(?:" + "|".join(map(re.escape, SUMMARY_LOWER_CASE)) + ")" + _WORD_AFTER
+)
+_NUMBER_AHEAD = r"\.?\s+(?=[-+]?\.?\d|(?:" + "|".join(NUMBER_WORDS) + r")(?![^\W_]))"
+_ROUGH = _hyphened_any_of(ROUGH_WORDS, after=_NUMBER_AHEAD)
+# "~6.5", "6.5-ish" and a rate written with a slash ("12 kWh/day").
+_ROUGH_MARKS = re.compile(
+    r"~\s*\d|\d\s*-?\s*ish(?![^\W_])|/\s*(?:day|week|month|year|hour|hr)(?![^\W_])",
+    re.IGNORECASE,
+)
+_EST = re.compile(_WORD_BEFORE + r"[^\W\d_]{3,}est" + _WORD_AFTER, re.IGNORECASE)
+_EST_EXCEPTIONS = frozenset(EST_EXCEPTIONS)
+_CLAIM_WORD_EXCEPTIONS = _hyphened_any_of(CLAIM_WORD_EXCEPTIONS)
+# Two numbers, dates or times joined as a range ("3-6.5", "3 to 6.5",
+# "from Mon 2027-01-11 to Wed 2027-01-13"), read on a copy with every date
+# and time blanked, so a date's own dashes never join anything.
+_DATE_MARK = "\x01"
+_TIME_MARK = "\x02"
+_NUMBER_MARK = "\x03"
+_JOINED = re.compile(
+    r"[\x01\x02\x03](?:\s*(?:[%\u00b0]|[^\W\d_]{1,12})){0,2}\s*(?:\([^()]*\)\s*)?"
+    r"(?:-|to|through|thru|until|till)\s*(?:[^\W\d_]{3,9},?\s+)?\$?\s*[\x01\x02\x03]",
+    re.IGNORECASE,
+)
+# An hour with am or pm and no minutes ("9am", "9 p.m.").
+_HOUR_AM_PM = re.compile(r"(?<![\w:.])(\d{1,2})\s*([ap])\.?\s?m\.?(?![^\W_])", re.IGNORECASE)
 _AT_BEFORE = re.compile(_WORD_BEFORE + r"at\s+$", re.IGNORECASE)
 # Each relative-time phrase and how a date fits it.
 _TIME_CLAIMS: Mapping[str, tuple[str, int]] = MappingProxyType(
@@ -988,11 +1533,18 @@ def _odd_characters(characters: tuple[int, ...]) -> str:
 
 @dataclass(frozen=True)
 class CheckResult:
-    """The check's verdict. ``statements`` holds the parsed statements when ``ok``."""
+    """The check's verdict. ``statements`` holds the parsed statements when ``ok``.
+
+    ``passed`` holds the 1-based positions of the statements that drew no
+    reason, worked out before the reasons are capped, and is empty when the
+    answer as a whole drew one. A refusal's retry names them (positions only),
+    and the model may send just those: code never drops a statement itself.
+    """
 
     ok: bool
     reasons: tuple[Reason, ...]
     statements: tuple[Statement, ...]
+    passed: tuple[int, ...] = ()
 
 
 # What a statement must be: the end of every shape sentence.
@@ -1021,6 +1573,16 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "does not equal what its read holds there. Copy the value exactly as the read gives it."
         ),
         "unlisted_number": ("has a number, or a word for an amount, that none of its facts lists."),
+        "cutoff_form": (
+            "repeats a limit the person's question sets, and no fact lists it. The only "
+            "wording allowed for it is: <total> <row word> have <column> <comparison> "
+            "<limit>, exactly, with nothing after the limit but a full stop, not even a "
+            "unit, citing only the total of a read filtered by that limit alone. Write the "
+            "comparison in words, never a symbol: one of "
+            + ", ".join(CUTOFF_WORDS)
+            + ", meaning what the question's comparison means. For a total of 0, start "
+            "with No."
+        ),
         "unlisted_date": "has a date, a time or a month that none of its facts lists.",
         "unlisted_name": (
             "has a name, or a word with a letter outside plain ASCII, that none of its facts, "
@@ -1046,10 +1608,21 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             'I found no row that says "<the search words>".'
         ),
         "superlative_unsupported": (
-            "puts rows in an order (a word like next, latest, highest, best or most) without "
-            "citing a cell in the first row of a read sorted by that column, in that "
-            "direction, with every row in order. If the answer needs no order, leave that "
-            "word out."
+            "puts rows in an order, or says where their values end or range (a word like "
+            "next, latest, highest, most, peak, up to, as low as or between), without citing "
+            "a cell in the first row of a read sorted by that column, in that direction "
+            "(both ways for a range), with every row in order. If the answer needs no order, "
+            "leave that word out."
+        ),
+        "summary_unsupported": (
+            "describes the rows as a whole: what they mostly, usually or on average are, a "
+            "pattern, a trend, a rate or a rough amount. No fact can show that. Give the "
+            "rows themselves, a count, or the highest or lowest from a sorted read."
+        ),
+        "rows_unnamed": (
+            "gives numbers, dates or times from several rows of one column without naming "
+            "each row. Give each with a name its own row holds (a title or a date from that "
+            "row, cited), or give one row per statement."
         ),
         "relative_day": (
             "uses a time relative to today (today, tomorrow, this week, overdue and the like) "
@@ -1102,14 +1675,18 @@ def check_answer(
     reads: Sequence[RecordedRead],
     projects: Sequence[Project],
     station_hint: str | None,
+    *,
+    question: str | None = None,
 ) -> CheckResult:
     """Accept or refuse a ``submit_answer`` call. Never raises.
 
     ``reads`` are this question's recorded reads only, ``projects`` the
-    swap's projects, and ``station_hint`` the request's ``station`` or None.
+    swap's projects, ``station_hint`` the request's ``station`` or None, and
+    ``question`` the person's question, whose cutoffs a statement may say
+    back in one fixed wording (see the module docstring).
     """
     try:
-        return _check(submission, reads, projects, station_hint)
+        return _check(submission, reads, projects, station_hint, question)
     except Exception:
         # Fail closed. Nothing reachable is known to raise; this is the
         # backstop for a value no JSON can make (and deep recursion).
@@ -1121,6 +1698,7 @@ def _check(
     reads: Sequence[RecordedRead],
     projects: Sequence[Project],
     station_hint: str | None,
+    question: str | None,
 ) -> CheckResult:
     raw = submission.get("statements") if isinstance(submission, Mapping) else None
     if not isinstance(raw, (list, tuple)) or not 1 <= len(raw) <= MAX_STATEMENTS:
@@ -1132,6 +1710,7 @@ def _check(
         reads=by_id,
         projects=tuple(projects),
         station_hint=station_hint if isinstance(station_hint, str) else None,
+        cutoffs=_cutoffs(question) if isinstance(question, str) else frozenset(),
     )
     reasons: list[Reason] = []
     statements: list[Statement] = []
@@ -1145,10 +1724,17 @@ def _check(
         reasons.extend(_StatementCheck(statement, position, context, inherited).run())
         if statement.project is not None:
             inherited = statement.project
+    # Before the cap, so a statement whose reasons were all cut never counts as passed.
+    refused = {reason.statement for reason in reasons}
+    passed = (
+        ()
+        if None in refused
+        else tuple(position for position in range(1, len(raw) + 1) if position not in refused)
+    )
     kept = list(dict.fromkeys(reasons))[:MAX_REASONS]  # dedupe, keeping first-seen order
     if kept:
-        return CheckResult(False, tuple(kept), ())
-    return CheckResult(True, (), tuple(statements))
+        return CheckResult(False, tuple(kept), (), passed)
+    return CheckResult(True, (), tuple(statements), passed)
 
 
 _TimeValue = tuple[int, int, int | None]  # hour, minute, second
@@ -1168,11 +1754,19 @@ class _Listing:
     zero_offset: bool  # it holds a time at offset zero (Z, +00:00 or -00:00)
 
 
+# A cutoff as a question says it: the ``where`` op its words mean, its
+# number, and its unit (the word right after the number, or a degree sign's
+# letter as "°c" or "°f"), if any.
+_Cutoff = tuple[str, Decimal, str | None]
+
+
 @dataclass(frozen=True)
 class _Context:
     reads: Mapping[str, RecordedRead]
     projects: tuple[Project, ...]
     station_hint: str | None
+    # The cutoffs the person's question sets (see _cutoffs).
+    cutoffs: frozenset[_Cutoff] = frozenset()
     listings: dict[str, _Listing] = dataclasses.field(default_factory=dict)
     columns: dict[str, frozenset[str]] = dataclasses.field(default_factory=dict)
 
@@ -1300,6 +1894,13 @@ def _num(value: Any) -> Decimal | None:
     except ValueError:  # an int past Python's 4300-digit str() limit
         return None
     return number if number.is_finite() else None
+
+
+def _dated_or_numeric(value: Any) -> bool:
+    """A number, or a text holding a digit (a date, a time or an amount)."""
+    if _num(value) is not None:
+        return True
+    return any(_ASCII_DIGIT.search(text) for text in _strings(value))
 
 
 def _is_blank(value: Any) -> bool:
@@ -1503,6 +2104,17 @@ def _noun_after(tokens: list[_Token], index: int, noun: tuple[str, ...]) -> bool
     return False
 
 
+def _none_of(tokens: list[_Token], index: int, noun: tuple[str, ...]) -> bool:
+    """``tokens[index]`` is "none", then "of", a word of NONE_OF_DETERMINERS and
+    ``noun`` ("none of the orders")."""
+    words = tuple(token.text.casefold() for token in tokens[index : index + 3 + len(noun)])
+    return (
+        words[:2] == ("none", "of")
+        and words[2:3] in [(d,) for d in NONE_OF_DETERMINERS]
+        and words[3:] == noun
+    )
+
+
 def _after_determiner(tokens: list[_Token], index: int) -> bool:
     """A word of ONE_DETERMINERS sits right before ``tokens[index]``."""
     return index > 0 and tokens[index - 1].text.casefold() in ONE_DETERMINERS
@@ -1550,6 +2162,112 @@ def _is_number_like(token: _Token) -> bool:
     """A token a magnitude word can scale: digits, or a word for a count."""
     word = token.text.casefold()
     return token.kind in ("number", "compound") or word in _COUNTING_WORDS or word == ONE_WORD
+
+
+def _spaced(text: str, first: _Token, second: _Token) -> bool:
+    """Only spaces stand between ``first`` and ``second`` in ``text``."""
+    gap = text[first.end : second.start]
+    return gap != "" and gap.isspace()
+
+
+_DEGREE_UNIT = re.compile(r" ?\u00b0 ?([CF])(?![^\W_])")
+_QUESTION_END = re.compile(r"\s*(?:[?.!]|$)")
+_CONTRACTION = re.compile(r"n['\u2019\u02bc]t$")
+
+
+def _cutoff_at(text: str, tokens: list[_Token], index: int) -> _Cutoff | None:
+    """The cutoff ``tokens[index]`` says, or None.
+
+    The token is a number in digits (never with ``%``), a hyphenated tens
+    word or a word of NUMBER_WORDS, and the words of CUTOFF_WORDS sit right
+    before it, with only spaces between. Its unit is a degree sign with C or
+    F right after the number, or else the word right after it, set apart by
+    spaces alone; with nothing after it but the end of the sentence it has
+    none. Anything else after it, or a unit of _NO_UNIT_WORDS ("degrees"),
+    and it is no cutoff Channel can read.
+    """
+    token = tokens[index]
+    if token.kind in ("number", "compound") and not token.text.endswith("%"):
+        number = _token_number(tokens, index)
+    elif token.kind == "word" and token.text.casefold() in NUMBER_WORDS:
+        number = Decimal(NUMBER_WORDS[token.text.casefold()])
+    else:
+        return None
+    for size in (2, 1):
+        start = index - size
+        words = tokens[max(start, 0) : index]
+        if start < 0 or any(word.kind != "word" for word in words):
+            continue
+        pairs = zip(words, tokens[start + 1 : index + 1], strict=True)
+        if not all(_spaced(text, a, b) for a, b in pairs):
+            continue
+        op = CUTOFF_WORDS.get(" ".join(word.text.casefold() for word in words))
+        if op is None:
+            continue
+        after = tokens[index + 1] if index + 1 < len(tokens) else None
+        degree = _DEGREE_UNIT.match(text, token.end)
+        unit: str | None = None
+        if degree is not None:
+            unit = "\u00b0" + degree.group(1).casefold()
+        elif after is not None and after.kind == "word" and _spaced(text, token, after):
+            unit = after.text.casefold()
+            if unit in _NO_UNIT_WORDS:
+                return None
+        elif not _QUESTION_END.match(text, token.end):
+            return None
+        return op, cast(Decimal, number), unit
+    return None
+
+
+def _cutoffs(question: str) -> frozenset[_Cutoff]:
+    """Every cutoff the person's question sets (:func:`_cutoff_at`), or none at
+    all when it holds a word of CUTOFF_TURNS or one ending in "n't": "no more
+    than 20" and "didn't go over 20" ask about another limit than they say."""
+    text = _dashes(_nfkc(question))
+    tokens = _tokens(text)
+    for token in tokens:
+        word = token.text.casefold()
+        if word in CUTOFF_TURNS or _CONTRACTION.search(word):
+            return frozenset()
+    found = (_cutoff_at(text, tokens, index) for index in range(len(tokens)))
+    return frozenset(cutoff for cutoff in found if cutoff is not None)
+
+
+def _alternatives(options: Iterable[str]) -> str:
+    return "(?:" + "|".join(re.escape(option) for option in options) + ")"
+
+
+def _cutoff_form(
+    text: str, result: Mapping[str, Any], field: str, op: str, count: int
+) -> re.Match[str] | None:
+    """``text``, its spaces collapsed, as the one wording a cutoff may be said
+    back in: "[At least] <total> <row word> has|have <column> <comparison>
+    <limit>[.]", case ignored.
+
+    The total is the count in digits (thousands commas allowed), or "No" or
+    "0" for 0; the row word is the table's, one or many; the column is its
+    name as written, or with "_", "-" and "." as spaces; the comparison is
+    any of CUTOFF_WORDS for ``op``; and the limit is digits with no leading
+    zero and no comma.
+    """
+    nouns = [words for words in (_row_noun(result, False), _row_noun(result, True)) if words]
+    if not nouns:
+        return None
+    totals = ["no", "0"] if count == 0 else [str(count), f"{count:,}"]
+    columns = {field, re.sub(r"[_.\-]", " ", field)}
+    comparisons = [phrase for phrase, means in CUTOFF_WORDS.items() if means == op]
+    pattern = (
+        r"(?:at least )?"
+        + _alternatives(totals)
+        + " "
+        + _alternatives(" ".join(words) for words in nouns)
+        + " (?:has|have) "
+        + _alternatives(columns)
+        + " "
+        + _alternatives(comparisons)
+        + r" (?P<limit>(?:0|[1-9][0-9]*)(?:\.[0-9]+)?)\.?"
+    )
+    return re.fullmatch(pattern, " ".join(text.split()), re.IGNORECASE)
 
 
 def _blank_out(match: re.Match[str]) -> str:
@@ -2001,19 +2719,29 @@ class _StatementCheck:
         self.cites = [_cite(fact, i, context) for i, fact in enumerate(statement.facts, start=1)]
         self.cell_cited = any(cite.fact.kind == "cell" for cite in self.cites)
         self._list()
+        # Where a cited value or a cited cell's column name is written: the
+        # words of Channel's newer claim lists inside them name it (see
+        # OTHER_ROWS_WORDS).
+        self.name_spans = self._name_spans()
         form = _WORD_SEARCH_FORM.fullmatch(text.strip())
         self.form_words = _norm(form.group("quote")[1:-1]) if form else None
         self.universal = _UNIVERSAL.search(text) is not None
+        self.other_rows = self._claimed(_OTHER_ROWS) or any(
+            not self._named(*m.span(1)) for m in _ONLY_FIRST.finditer(text)
+        )
         zero_facts = [
             cite.fact.kind
             for cite in self.cites
             if cite.fact.kind in ("total", "count") and _num(cite.fact.value) == 0
         ]
         self.zero_total = "total" in zero_facts
+        # The limit of a cutoff the question sets, when the statement is its
+        # one fixed wording (_form_limit).
+        self.form_limit = self._form_limit() if context.cutoffs else None
         # A claim of none: its words (the word-search form's own "no" aside),
         # a universal word, or any cited total or count of 0.
         triggered = self.form_words is None and self._none_triggered()
-        self.none_claimed = triggered or self.universal or len(zero_facts) > 0
+        self.none_claimed = triggered or self.universal or self.other_rows or len(zero_facts) > 0
         self.time_matches = list(_RELATIVE_TIME.finditer(text))
         # Each weekday written right beside a full date, by where it starts:
         # the calendar checks it, so the listing rules leave it alone.
@@ -2024,9 +2752,22 @@ class _StatementCheck:
             (match.start(), match.end(), _written(match))
             for match in _WRITTEN_DATE.finditer(self.masked)
         ]
-        self.ascending = self._order_claimed(_ASCENDING)
-        self.descending = self._order_claimed(_DESCENDING)
-        self.either_way = self._order_claimed(_EITHER_WAY)
+        self.ascending = self._order_claimed(_ASCENDING) or self._claimed(_ASCENDING_BOUND)
+        self.descending = self._order_claimed(_DESCENDING) or self._claimed(_DESCENDING_BOUND)
+        self.either_way = (
+            self._order_claimed(_EITHER_WAY)
+            or self._claimed(_EITHER_WAY_BOUND)
+            or self._est_claimed()
+        )
+        # What the text says, read with the check's own parsers, and a copy
+        # with every number, date and time marked (see _JOINED).
+        self._read_said()
+        # Cells of one column from several rows, by that table and column.
+        self.spread = self._spread()
+        self.ranged = (self._claimed(_RANGE) and not self._one_row()) or (
+            bool(self.spread) and self._joined()
+        )
+        self.summarized = self._summary_claimed()
         # Project words are left to the project rules: a digit in a project's
         # id or name is not a number or a count, nor its capital a name.
         found = _project_hits(text, context.projects)
@@ -2051,6 +2792,7 @@ class _StatementCheck:
         self._counts()
         self._none()
         self._superlatives()
+        self._unnamed_rows()
         self._relative_time()
         if not all(self.weekday_pairs.values()):
             self.add("weekday_mismatch")
@@ -2145,7 +2887,14 @@ class _StatementCheck:
                 folded = self.listing.folded
                 if not words or not (words in folded and pattern.search(folded)):
                     found.add("unlisted_quote")
-        for code in ("unlisted_number", "unlisted_date", "unlisted_name", "unlisted_quote"):
+        codes = (
+            "unlisted_number",
+            "cutoff_form",
+            "unlisted_date",
+            "unlisted_name",
+            "unlisted_quote",
+        )
+        for code in codes:
             if code in found:
                 self.add(code)
 
@@ -2160,7 +2909,10 @@ class _StatementCheck:
         token = self.tokens[index]
         number = _token_number(self.tokens, index)
         if number is not None:
-            return None if number in self.listed_numbers else "unlisted_number"
+            if number in self.listed_numbers or number == self.form_limit:
+                return None
+            asked = any(number == value for _, value, _ in self.context.cutoffs)
+            return "cutoff_form" if asked else "unlisted_number"
         folded = token.text.casefold()
         if (
             _ASCII_DIGIT.search(token.text)  # 40k, 10am, v2, 3rd
@@ -2184,6 +2936,54 @@ class _StatementCheck:
         if token.text in DEGREE_UNITS and self._after_degree_sign(token.start):
             return None  # a unit: "58.9°F"
         return "unlisted_name" if self._is_unlisted_name(token) else None
+
+    def _form_limit(self) -> Decimal | None:
+        """The limit a statement says back in a cutoff's one fixed wording, or None.
+
+        The statement cites one fact: the total of a ``rows`` read with exactly
+        one ``where`` filter, on a number compared with >, >=, < or <=, and no
+        word search. The filtered column's name holds no word of
+        CUTOFF_COLUMN_STOPS and no digit, camel-case pieces included. The
+        question sets that op and value, with no unit or a unit that is a
+        whole part of the column's name between "_", "-", "." and spaces
+        ("°f" counts as "f"). And the statement is :func:`_cutoff_form` for
+        that read, with the filter's value as its limit.
+        """
+        if len(self.cites) != 1:
+            return None
+        cite = self.cites[0]
+        result = cite.rows_result
+        count = _num(cite.fact.value)
+        where = cite.args.get("where")
+        if (
+            cite.fact.kind != "total"
+            or result is None
+            or count is None
+            or count != count.to_integral_value()
+            or cite.args.get("text") is not None
+            or not (isinstance(where, (list, tuple)) and len(where) == 1)
+            or not isinstance(where[0], Mapping)
+        ):
+            return None
+        field, op, value = where[0].get("field"), where[0].get("op"), _num(where[0].get("value"))
+        if not isinstance(field, str) or op not in CUTOFF_WORDS.values() or value is None:
+            return None
+        if any(
+            word in CUTOFF_COLUMN_STOPS or _ASCII_DIGIT.search(word)
+            for word in _column_words(field)
+        ):
+            return None
+        # A unit must be a whole part of the column's name, never a camel-case
+        # piece of one ("Wh" of "kWh").
+        parts = set(re.split(r"[\s_.\-]+", _nfkc(field).casefold()))
+        if not any(
+            (asked_op, asked_value) == (op, value)
+            and (unit is None or unit.removeprefix("\u00b0") in parts)
+            for asked_op, asked_value, unit in self.context.cutoffs
+        ):
+            return None
+        form = _cutoff_form(self.text, result, field, str(op), int(count))
+        return value if form is not None and Decimal(form.group("limit")) == value else None
 
     def _time_listed(self, time: _TimeValue) -> bool:
         """A listed time with that hour and minute, and that second when one is given."""
@@ -2296,7 +3096,11 @@ class _StatementCheck:
                 else [_row_noun(result, number != 1)]
             )
             named = all(
-                any(noun and _noun_after(self.tokens, i, noun) for noun in nouns) for i in places
+                any(
+                    noun and (_noun_after(self.tokens, i, noun) or _none_of(self.tokens, i, noun))
+                    for noun in nouns
+                )
+                for i in places
             )
             if not (places and named):
                 self.add("count_noun", cite.position)
@@ -2360,11 +3164,225 @@ class _StatementCheck:
                 return True
         return False
 
+    def _name_spans(self) -> list[tuple[int, int]]:
+        """Where the text writes a cited value, a cited cell's column name (as
+        written, or with "_", "-", "." and camel case as spaces), or a phrase
+        of CLAIM_WORD_EXCEPTIONS."""
+        names: set[str] = set()
+        for cite in self.cites:
+            # Only a cell the read bears out: a made-up column cited as null
+            # names nothing.
+            if (
+                cite.fact.kind != "cell"
+                or cite.problem is not None
+                or cite.rows_result is None
+                or cite.fact.value is None
+            ):
+                continue
+            names.update(text for text in _strings(cite.fact.value) if text.strip())
+            column = cite.fact.column
+            if column:
+                names.add(column)
+                names.add(re.sub(r"[_.\-]+", " ", _camel_parts(column)))
+        spans = [m.span() for m in _CLAIM_WORD_EXCEPTIONS.finditer(self.text)]
+        for name in names:
+            written = _dashes(_nfkc(name)).strip()
+            pattern = r"\s+".join(re.escape(word) for word in written.split())
+            if pattern:
+                spans.extend(m.span() for m in re.finditer(pattern, self.text, re.IGNORECASE))
+        return spans
+
+    def _named(self, start: int, end: int) -> bool:
+        return any(s <= start and end <= e for s, e in self.name_spans)
+
+    def _claimed(self, pattern: re.Pattern[str]) -> bool:
+        """A word of ``pattern`` outside every name span."""
+        return any(not self._named(*m.span()) for m in pattern.finditer(self.text))
+
+    def _est_claimed(self) -> bool:
+        """A word ending in "est" that EST_EXCEPTIONS does not hold, outside every name."""
+        return any(
+            m.group().casefold() not in _EST_EXCEPTIONS and not self._named(*m.span())
+            for m in _EST.finditer(self.text)
+        )
+
+    def _one_row(self) -> bool:
+        """Every fact is a cell of one row: a range then spans that row's own
+        values ("Its range is 3-5", from its low and high columns)."""
+        rows = {cite.fact.row for cite in self.cites}
+        return len(rows) == 1 and all(cite.fact.kind == "cell" for cite in self.cites)
+
+    def _spread(self) -> dict[tuple[str, str], list[_Cite]]:
+        """Each column (by its table) with number, date or time cells that the
+        text says, cited from two or more rows, and those cells."""
+        groups: dict[tuple[str, str], list[_Cite]] = {}
+        for cite in self.cites:
+            fact = cite.fact
+            if fact.kind != "cell" or fact.row is None or fact.column is None:
+                continue
+            if not _dated_or_numeric(fact.value) or not self._says(fact.value):
+                continue
+            table = fact.row.rsplit("/", 1)[0]
+            groups.setdefault((table, fact.column), []).append(cite)
+        return {
+            key: cites
+            for key, cites in groups.items()
+            if len({cite.fact.row for cite in cites}) > 1
+        }
+
+    def _joined(self) -> bool:
+        """Two numbers, dates or times joined as a range ("3-6.5", "three to nine")."""
+        return _JOINED.search(self.marked) is not None
+
+    def _summary_claimed(self) -> bool:
+        """A rough amount, or a word of SUMMARY_WORDS ("rose" in lower case
+        only), outside every name span. A rough amount a cited value states
+        word for word ("about two hundred") is that value's own."""
+        rough = any(
+            not self._named(*m.span()) and not self._rough_listed(m)
+            for m in _ROUGH.finditer(self.text)
+        )
+        return rough or any(
+            self._claimed(pattern) for pattern in (_ROUGH_MARKS, _SUMMARY, _SUMMARY_LOWER)
+        )
+
+    def _rough_listed(self, match: re.Match[str]) -> bool:
+        """The rough word and the number after it, as a listed value writes them.
+        _ROUGH matches only with a number ahead, so there is always a next word."""
+        following = (self.text[match.end() :].split() or [""])[0].rstrip(",;:!?.")
+        phrase = " ".join(f"{match.group()} {following}".casefold().split())
+        return phrase in self.listing.folded
+
+    def _unnamed_rows(self) -> None:
+        """Values from several rows of one column need each row named: another
+        cited cell of that row whose value the text says."""
+        for (_, column), cites in self.spread.items():
+            # The values being compared name no row.
+            compared: set[Any] = set()
+            for cite in cites:
+                compared |= self._said_keys(cite.fact.value, strict=False)
+            # A cell from the first row of a sorted read is named by its order.
+            rows = {cite.fact.row for cite in cites if not _first_of_sort(cite, None)}
+            keys = {ref: self._name_keys(str(ref), column) - compared for ref in rows}
+            for ref in rows:
+                others: set[Any] = set()
+                for other in rows - {ref}:
+                    others |= keys[other]
+                if not keys[ref] - others:
+                    self.add("rows_unnamed")
+                    return
+
+    def _name_keys(self, ref: str, column: str) -> set[Any]:
+        """What names row ``ref``: what the text writes of its other cited cells,
+        read strictly (see _said_keys)."""
+        keys: set[Any] = set()
+        for cite in self.cites:
+            fact = cite.fact
+            if fact.kind != "cell" or fact.row != ref or fact.column == column:
+                continue
+            if cite.problem is None:
+                keys |= self._said_keys(fact.value, strict=True)
+        return keys
+
+    def _read_said(self) -> None:
+        """The numbers, dates and times the text writes, by the check's own
+        parsers, and ``self.marked``: the text with each of them marked."""
+        tokens = _tokens(self.text)
+        marks = list(self.text)
+
+        def mark(start: int, end: int, sign: str) -> None:
+            marks[start:end] = sign * (end - start)
+
+        self.said_numbers: set[Decimal] = set()
+        self.said_dates: set[date] = set()
+        self.said_times: set[_TimeValue] = set()
+        skip_until = -1
+        for index, token in enumerate(tokens):
+            if token.start < skip_until:
+                continue
+            if token.kind == "date":
+                day = _parse_date(token.text)
+                if day is not None:
+                    self.said_dates.add(day)
+                mark(token.start, token.end, _DATE_MARK)
+            elif token.kind == "time":
+                time, skip_until = _time_value(token, self.text)
+                if time is not None:
+                    self.said_times.add(time)
+                mark(token.start, max(token.end, skip_until), _TIME_MARK)
+            else:
+                number = _token_number(tokens, index)
+                if number is not None:
+                    self.said_numbers.add(number)
+                    mark(token.start, token.end, _NUMBER_MARK)
+        for match in _HOUR_AM_PM.finditer(self.text):
+            hour = int(match.group(1))
+            if 1 <= hour <= 12:
+                pm = match.group(2).lower() == "p"
+                self.said_times.add((hour % 12 + (12 if pm else 0), 0, None))
+                mark(match.start(), match.end(), _TIME_MARK)
+        for start, end, _ in self.written_dates:
+            mark(start, end, _DATE_MARK)
+        self.marked = "".join(marks)
+
+    def _date_said(self, day: date) -> bool:
+        return day in self.said_dates or any(
+            written.names(frozenset({day})) for _, _, written in self.written_dates
+        )
+
+    def _says(self, value: Any) -> bool:
+        """Read loosely, to count a cell as said: any number, date or time it
+        holds that the text writes, in any form, with either sign."""
+        number = _num(value)
+        if number is not None:
+            return number in self.said_numbers or -number in self.said_numbers
+        for text in _strings(value):
+            listing = self.context.listing(text)
+            if listing.numbers & self.said_numbers or listing.times & self.said_times:
+                return True
+            if any(self._date_said(day) for day in listing.dates):
+                return True
+        return False
+
+    def _said_keys(self, value: Any, *, strict: bool) -> set[Any]:
+        """What the text writes of ``value``, as keys that two rows share when
+        the text matched one thing for both: the number; each date it holds,
+        by the ISO date written or the written date's place in the text; and,
+        when ``strict``, its text whole, word for word and in its own case."""
+        keys: set[Any] = set()
+        number = _num(value)
+        if number is not None:
+            if number in self.said_numbers:
+                keys.add(("number", number))
+            return keys
+        for text in _strings(value):
+            for day in self.context.listing(text).dates:
+                if day in self.said_dates:
+                    keys.add(("date", day))
+                keys.update(
+                    ("written", start, end)
+                    for start, end, written in self.written_dates
+                    if written.names(frozenset({day}))
+                )
+            written_text = _dashes(_nfkc(text)).strip()
+            if strict and written_text:
+                pattern = r"\s+".join(re.escape(word) for word in written_text.split())
+                if re.search(_WORD_BEFORE + pattern + _WORD_AFTER, self.text):
+                    keys.add(("text", written_text))
+        return keys
+
     def _superlatives(self) -> None:
-        claims = ((False, self.ascending), (True, self.descending), (None, self.either_way))
+        # A range claims both ends, so it needs a sorted read each way.
+        claims = (
+            (False, self.ascending or self.ranged),
+            (True, self.descending or self.ranged),
+            (None, self.either_way),
+        )
         for descending, claimed in claims:
             if claimed and not any(_first_of_sort(cite, descending) for cite in self.cites):
                 self.add("superlative_unsupported")
+        if self.summarized:
+            self.add("summary_unsupported")
 
     # --- time relative to the clock ---
 
@@ -2415,7 +3433,7 @@ class _StatementCheck:
 
     def _incomplete(self) -> None:
         """A universal word about a read that did not give every row, with no total of 0."""
-        if not self.universal or self.zero_total:
+        if not (self.universal or self.other_rows) or self.zero_total:
             return
         if any(
             cite.rows_result is not None and cite.rows_result.get("complete") is not True
@@ -2498,6 +3516,8 @@ class _StatementCheck:
             or self.ascending
             or self.descending
             or self.either_way
+            or self.ranged
+            or self.summarized
         )
         return claims or any(cite.fact.kind in ("total", "count") for cite in group)
 

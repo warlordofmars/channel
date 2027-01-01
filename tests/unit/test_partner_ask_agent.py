@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The partner ask agent (#662): builder, prompt seams, model choice and answerer.
 
 The answerer runs end to end through the real event stream, agent loop,
@@ -294,6 +294,21 @@ def test_a_missing_station_and_no_turns_still_give_every_block() -> None:
 
 
 # --- the answerer: the good path ---------------------------------------------------------
+
+
+async def test_the_session_carries_the_persons_question_for_the_check(
+    ask: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions: list[AskSession] = []
+    real = ag.AskSession
+
+    def spy(*args: Any, **kwargs: Any) -> AskSession:
+        sessions.append(real(*args, **kwargs))
+        return sessions[-1]
+
+    monkeypatch.setattr(ag, "AskSession", spy)
+    await ask(ScriptedModel(["Nothing to read."]))
+    assert [session.question for session in sessions] == [QUESTION]
 
 
 async def test_a_checked_answer_streams_after_its_steps(ask: Any, spies: Spies) -> None:
@@ -1122,3 +1137,18 @@ async def test_with_no_deadline_known_a_retry_is_allowed(no_pause: None) -> None
     other = ag.ServerErrorRetry(None)
     await other.after_model_call(again)
     assert again.retry is True and other.retries == 0
+
+
+def test_the_prompt_asks_for_only_what_the_question_asks() -> None:
+    # Scored round 1: right answers were refused for a count or a remark nobody asked for.
+    assert "- Answer only what the question asks. Add no count, total or remark" in (
+        ag.ASK_TEMPLATE
+    )
+
+
+def test_the_prompt_says_never_to_work_a_number_out() -> None:
+    # Diagnostic round 1 on bfdb82a: "the remaining 224", "the last 5" and "(2 hours)".
+    assert (
+        "- Never work a number out: no difference, sum, conversion or count of the rows you "
+        "list. If no fact gives a number, leave it out." in ag.ASK_TEMPLATE
+    )

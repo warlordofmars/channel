@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The partner ask agent (#662, ADR-0012 Decisions 1, 3 and 4).
 
 :func:`ask_answerer` fills the stream's answerer seam for one question:
@@ -186,7 +186,11 @@ one project.
 facts. Name a count only with the table's own word for its rows (row_is). Say there is \
 none only from a read filtered with where whose total is 0. Words like next, latest or \
 highest need a read sorted that way, citing its first row.
+- Never work a number out: no difference, sum, conversion or count of the rows you list. \
+If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.
+- Answer only what the question asks. Add no count, total or remark it did not ask for: \
+each is checked like the rest, and one that fails refuses the whole answer.
 - If what you read can't answer the question, don't call submit_answer.
 - Plain code checks the answer. If it is refused, you get the reasons, and you may read \
 again and submit once more.
@@ -425,7 +429,9 @@ async def ask_answerer(ctx: AskContext) -> AsyncIterator[dict[str, Any]]:
     model_name = ask_model()
     outbox = _Outbox()
     recorder = ReadRecorder(ctx.reads, outbox.send, ctx.answered_reads)
-    session = AskSession(recorder, tuple(ctx.swap.projects), ctx.request.station)
+    session = AskSession(
+        recorder, tuple(ctx.swap.projects), ctx.request.station, question=ctx.request.question
+    )
     retry = ServerErrorRetry(ctx.ends_at)
     agent: Agent | None = None
     task: asyncio.Task[None] | None = None

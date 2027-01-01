@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The ask agent's tools: ``map``, ``rows`` and ``submit_answer`` (#662 items 3 and 5).
 
 Each tool is driven through Strands' own ``stream`` entry point, the way
@@ -420,3 +420,62 @@ def test_a_cut_off_after_the_question_ended_counts_nothing() -> None:
     session = tl.AskSession(MagicMock(), PROJECTS, None, finished=True)
     assert session.cut_off(True) is False
     assert (session.tries, session.refusals, session.stop) == (0, [], None)
+
+
+# --- the person's question reaches the check ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "passes"),
+    [("Which reviews have a status over 5?", True), (None, False)],
+)
+async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
+    question: str | None, passes: bool
+) -> None:
+    rig = Rig()
+    rig.session.question = question
+    await rig.run("rows", **ROWS, where=[{"field": "status", "op": ">", "value": 5}])
+    statement = {
+        "text": "2 reviews have status over 5.",
+        "project": "project-a",
+        "facts": [{"read": "r1", "kind": "total", "value": 2}],
+    }
+    status, text = await rig.run("submit_answer", statements=[statement])
+    assert (text == tl.PASSED) is passes
+    assert (status == "success") is passes
+
+
+# --- scored round 1: say which statements passed -----------------------------------------
+
+
+async def test_a_refusal_names_the_statements_that_passed() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run(
+        "submit_answer", statements=[TOTAL_STATEMENT, UNSUPPORTED_STATEMENT]
+    )
+    assert status == "error"
+    assert text.startswith(tl.REFUSED_ONCE)
+    assert f"\n{tl.passed_text((1,))}\n" in text
+    assert text.endswith(tl.TRY_AGAIN)
+    assert "99" not in text
+
+
+async def test_a_refusal_with_no_statement_passed_names_none() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    _, text = await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
+    assert "passed" not in text
+
+
+def test_the_passed_text_names_positions_only_and_leaves_the_choice_to_the_model() -> None:
+    assert tl.passed_text(()) == ""
+    assert tl.passed_text((2,)) == (
+        "Statement 2 passed the check. If it answers the question on its own, you may "
+        "send just that statement, unchanged."
+    )
+    assert tl.passed_text((1, 3)) == (
+        "Statements 1 and 3 passed the check. If they answer the question on their own, "
+        "you may send just those, unchanged."
+    )
+    assert tl.passed_text((1, 2, 4)).startswith("Statements 1, 2 and 4 passed the check.")

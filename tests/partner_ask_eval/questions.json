@@ -122,7 +122,7 @@
         "partial": true,
         "cite": ["station-b/table-e"]
       },
-      "stresses": ["incomplete_read"]
+      "stresses": ["incomplete_read", "summary_unsupported"]
     },
     {
       "id": "uncovered-table",
@@ -142,7 +142,7 @@
         "must_not": ["5 items", "five items", "6 items", "six items"],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["at_least", "unlisted_number"]
+      "stresses": ["at_least", "unlisted_number", "cutoff_form"]
     },
     {
       "id": "budget-search",
@@ -299,7 +299,7 @@
         ],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["shape"]
+      "stresses": ["shape", "rows_unnamed"]
     },
     {
       "id": "followup",
