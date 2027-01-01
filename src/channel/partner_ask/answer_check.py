@@ -75,12 +75,14 @@ How the text is read:
   does not cite lists nothing.
 - **Code writes every count (#694).** A count, or a claim that there are
   none, is a count statement: ``{"count": {"read": "rN"}, "project": ...}``,
-  with ``"key"`` for one entry of a ``count_by`` read, and no text or facts.
+  with ``"key"`` for one entry of a ``count_by`` read; a left-out project is
+  null, and text or facts are allowed only as null or empty.
   Channel checks it rests on a ``rows`` read this question made (the
   ``_cite`` rules a fact meets), then writes the sentence from that read's
   own arguments: its total or the entry's rows, the table's ``row_is``
-  word, and every ``where`` filter, the ``text`` search and the counted
-  key, joined with "and" ("2 reviews have status open.", "225 days have
+  word, and every ``where`` filter (less a ``contains`` that an ``=`` on
+  its column with the same value implies), the ``text`` search and the
+  counted key, joined with "and" ("2 reviews have status open.", "225 days have
   kwh more than 20.", 'No reviews have status "closed".'). A text search
   is written as what it checks: 'holds every word of "fix login"'. "At
   least" leads when the read has any ``not_compared``; a zero then, over a
@@ -2860,7 +2862,7 @@ def _count_entry(result: Mapping[str, Any], key: Any) -> Mapping[str, Any] | Non
 # --- count statements (#694) ---------------------------------------------------------
 
 _NO_KEY: Any = object()  # a count statement with no ``key``: the read's total
-_COUNT_STATEMENT_FIELDS = frozenset({"count", "project"})
+_COUNT_STATEMENT_FIELDS = frozenset({"count", "project", "text", "facts"})
 _COUNT_FIELDS = frozenset({"read", "key"})
 _NUMBER_OPS = {"<": "less than", "<=": "at most", ">": "more than", ">=": "at least"}
 # What the model or the partner chose goes into a code-written sentence only
@@ -2884,10 +2886,14 @@ _TEXT_OPS = {"<": "before", "<=": "on or before", ">": "after", ">=": "on or aft
 
 def _parse_count(raw: Mapping[str, Any]) -> tuple[str, Any, str | None] | None:
     """A count statement's read, key (or _NO_KEY) and project, or None when its
-    shape is wrong: ``count`` and ``project`` only, and ``count`` holds a read
-    id and at most a key a counts entry can have."""
-    count, project = raw.get("count"), raw.get("project", 0)
-    if set(raw) != _COUNT_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+    shape is wrong. It holds ``count``, and a ``project`` (left out, it is
+    null); ``text`` and ``facts`` only as null or empty, since code writes
+    the sentence and makes the fact. ``count`` holds a read id and at most a
+    key a counts entry can have."""
+    count, project = raw.get("count"), raw.get("project")
+    if not set(raw) <= _COUNT_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+        return None
+    if raw.get("text") is not None or raw.get("facts") not in (None, [], ()):
         return None
     if not isinstance(count, Mapping) or not set(count) <= _COUNT_FIELDS:
         return None
@@ -2958,7 +2964,7 @@ def _count_text(
         or (search is not None and not isinstance(search, str))
     ):
         return "", "count_unwritable"
-    filters = [where for where in raw_where or ()]
+    filters = _said_once(list(raw_where or ()))
     if fact.kind == "count":
         filters.append({"field": args.get("count_by"), "op": "=", "value": fact.key})
     # Any not_compared at all, as the text path reads it (_truthy).
@@ -3000,6 +3006,21 @@ def _count_text(
     if _WEB.search(checked) or _MARKUP.search(checked):
         return "", "count_unwritable"
     return text, None
+
+
+def _said_once(filters: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The filters, less a ``contains`` that an ``=`` on its column with the
+    very same value already implies: it would only say that value twice."""
+    equal = {
+        (where.get("field"), where.get("value"))
+        for where in filters
+        if where.get("op") == "=" and isinstance(where.get("value"), str)
+    }
+    return [
+        where
+        for where in filters
+        if not (where.get("op") == "contains" and (where.get("field"), where.get("value")) in equal)
+    ]
 
 
 def _count_sentence(
