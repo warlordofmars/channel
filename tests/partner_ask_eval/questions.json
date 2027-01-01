@@ -122,7 +122,7 @@
         "partial": true,
         "cite": ["station-b/table-e"]
       },
-      "stresses": ["incomplete_read"]
+      "stresses": ["incomplete_read", "summary_unsupported"]
     },
     {
       "id": "uncovered-table",
@@ -299,7 +299,7 @@
         ],
         "cite": ["station-a/table-a"]
       },
-      "stresses": ["shape"]
+      "stresses": ["shape", "rows_unnamed"]
     },
     {
       "id": "followup",

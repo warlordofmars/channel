@@ -241,7 +241,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 27
+    assert len(sentences) == len(ac.REASON_CODES) == 29
 
 
 # --- shape -----------------------------------------------------------------------
@@ -765,11 +765,12 @@ def test_quoted_text_is_not_scanned_for_numbers_dates_or_names() -> None:
 def test_unlisted_one_is_refused_only_before_a_row_noun() -> None:
     read = rows_read("r2", [row(1, status="open")])
     result = check(stmt("Only one review is open.", cell("r2", 1, "status", "open")), reads=[read])
-    assert codes(result) == ["unlisted_number"]
+    # "Only one" is also a claim about the other rows.
+    assert codes(result) == ["unlisted_number", "none_unsupported"]
     result = check(
         stmt("Only one open review is late.", cell("r2", 1, "status", "open")), reads=[read]
     )
-    assert codes(result) == ["unlisted_number"]
+    assert codes(result) == ["unlisted_number", "none_unsupported"]
     assert_ok(check(stmt("This one is open.", cell("r2", 1, "status", "open")), reads=[read]))
 
 
@@ -3492,8 +3493,9 @@ def test_a_day_or_month_counts_only_as_part_of_a_listed_date(text: str) -> None:
 def test_a_yearless_date_two_listed_dates_share_pairs_no_weekday() -> None:
     """Two listed January 2nds: which year is meant is a guess, so no weekday is checked."""
     other = "Sun 2028-01-02"
-    read = _sat_read(row(2, start=other))
-    facts = (SAT_START, cell("r2", 2, "start", other))
+    # Both on one row, so no value comes from several rows (rows_unnamed).
+    read = rows_read("r2", [row(1, title="Fix login", start=SAT, then=other)])
+    facts = (SAT_START, cell("r2", 1, "then", other))
     # Friday is wrong for both, but with no year neither is the pairing's date.
     result = check(stmt("It starts Friday, January 2.", *facts), reads=[read])
     assert "weekday_mismatch" not in codes(result)
@@ -4722,3 +4724,567 @@ def test_the_cutoff_form_reason_says_nothing_follows_the_limit() -> None:
     # Diagnostic round 1 on bfdb82a: the retry wrote the form, then a unit after the limit.
     message = Reason("cutoff_form", 1, None).message
     assert "nothing after the limit but a full stop, not even a unit" in message
+
+
+# --- claims about rows the statement doesn't cite -----------------------------------------
+# Diagnostic round 1 on bfdb82a: "ranged from 21.3 to 25.3" came from a read that
+# did not give every row. Each claim below is false of these rows: a third review
+# scores 9 and is closed.
+
+SPREAD = (
+    *REVIEWS,
+    row(3, title="Tidy up", status="closed", due="Wed 2027-01-13", score=9, project="project-a"),
+)
+SPREAD_READ = rows_read(rows=SPREAD)
+LOW_AND_HIGH = (cell("r2", 1, "score", 6.5), cell("r2", 2, "score", 3))
+
+
+def _score_sorted(read_id: str, descending: bool) -> RecordedRead:
+    order = [SPREAD[2], SPREAD[0], SPREAD[1]] if descending else [SPREAD[1], SPREAD[0], SPREAD[2]]
+    sort = ["-score"] if descending else ["score"]
+    return rows_read(
+        read_id, rows=order, args={"station": "station-a", "id": "table-a", "sort": sort}
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scores ranged from 3 to 6.5.",
+        "The scores range from 3 to 6.5.",
+        "Scores were between 3 and 6.5.",
+        "Scores span 3 to 6.5.",
+        "Scores varied from 3 to 6.5.",
+        "Scores fluctuated from 3 to 6.5.",
+        "Scores fell anywhere from 3 to 6.5.",
+    ],
+)
+def test_a_range_needs_both_ends_from_sorted_reads(text: str) -> None:
+    result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False
+    assert "superlative_unsupported" in codes(result)
+
+
+def test_a_range_with_both_ends_from_sorted_reads_passes() -> None:
+    reads = [_score_sorted("r2", descending=False), _score_sorted("r3", descending=True)]
+    facts = (cell("r2", 2, "score", 3), cell("r3", 3, "score", 9))
+    assert_ok(check(stmt("Scores ranged from 3 to 9.", *facts, project="project-a"), reads=reads))
+    # One end alone is not enough.
+    result = check(
+        stmt("Scores ranged from 3 to 9.", *facts, project="project-a"),
+        reads=[reads[0], SPREAD_READ],
+    )
+    assert "superlative_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scores peaked at 6.5.",
+        "Scores topped out at 6.5.",
+        "Scores maxed out at 6.5.",
+        "One score spiked to 6.5.",
+        "Scores went up to 6.5.",
+        "Scores were as high as 6.5.",
+        "Scores were no more than 6.5.",
+        "Scores were 6.5 or less.",
+        "No review scored 6.5 or below.",
+        "Scores never exceeded 6.5.",
+        "Scores bottomed out at 3.",
+        "Scores were as low as 3.",
+        "Scores were no less than 3.",
+        "Scores were 3 or more.",
+        "Scores were 3 or above.",
+    ],
+)
+def test_a_bound_on_every_row_needs_a_sorted_read(text: str) -> None:
+    result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False
+    assert "superlative_unsupported" in codes(result)
+
+
+def test_a_peak_from_the_first_row_of_a_sorted_read_passes() -> None:
+    read = _score_sorted("r2", descending=True)
+    assert_ok(
+        check(
+            stmt("Scores peaked at 9.", cell("r2", 3, "score", 9), project="project-a"),
+            reads=[read],
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix login is open, and the rest are too.",
+        "Fix login is open; the rest of the reviews are open.",
+        "The remaining reviews are open.",
+        "The others are open.",
+        "The other reviews are open.",
+        "Fix login is open, and so is everything else.",
+        "Reviews are always open.",
+        "Fix login stayed open throughout.",
+    ],
+)
+def test_a_claim_about_the_other_rows_needs_a_total_of_0(text: str) -> None:
+    fact = cell("r2", 1, "status", "open")
+    result = check(stmt(text, fact, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scores were mostly 6.5.",
+        "Reviews usually score 6.5.",
+        "Reviews typically score 6.5.",
+        "The typical score is 6.5.",
+        "Reviews generally score 6.5.",
+        "Reviews often score 6.5.",
+        "Scores average 6.5.",
+        "The average score is 6.5.",
+        "On average a review scores 6.5.",
+        "The mean score is 6.5.",
+        "The median score is 6.5.",
+        "Scores follow a repeating pattern up to 6.5.",
+        "Scores cycle around 6.5.",
+        "Scores are rising to 6.5.",
+        "Scores fell to 3.",
+        "Scores have increased to 6.5.",
+        "Scores held steady at 6.5.",
+        "Scores were stable at 6.5.",
+        "Scores were consistently 6.5.",
+        "Overall, reviews score 6.5.",
+        "Scores were about 6.5.",
+        "Scores were around 6.5.",
+        "Scores were roughly 6.5.",
+        "Scores were nearly 6.5.",
+        "Scores were approximately 6.5.",
+        "Fix login is an outlier at 6.5.",
+        "Fix login is a notable 6.5.",
+        "Reviews score 6.5 per project.",
+    ],
+)
+def test_a_claim_about_the_rows_as_a_whole_is_refused(text: str) -> None:
+    result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False
+    assert "summary_unsupported" in codes(result)
+
+
+def test_the_summary_reason_names_no_data() -> None:
+    message = Reason("summary_unsupported", 2, None).message
+    assert message.startswith("Statement 2 describes the rows as a whole")
+    assert message.endswith(".")
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        ("Fix login scores 6.5.", (cell("r2", 1, "score", 6.5),)),
+        (
+            "Fix login scores 6.5 and Update docs scores 3.",
+            (
+                *LOW_AND_HIGH,
+                cell("r2", 1, "title", "Fix login"),
+                cell("r2", 2, "title", "Update docs"),
+            ),
+        ),
+        ("3 reviews are in the table.", (total("r2", 3),)),
+    ],
+)
+def test_plain_statements_about_cited_rows_still_pass(
+    text: str, facts: tuple[dict[str, Any], ...]
+) -> None:
+    assert_ok(check(stmt(text, *facts, project="project-a"), reads=[SPREAD_READ]))
+
+
+def test_a_range_is_one_rows_own_only_when_every_fact_is_a_cell_of_that_row() -> None:
+    # "Its range is 3-5" from a row's low and high columns passes (review 13 above);
+    # a total beside one cell makes it a claim about many rows.
+    result = check(
+        stmt("Scores ranged from 3 to 6.5.", cell("r2", 1, "score", 6.5), total("r2", 3)),
+        reads=[SPREAD_READ],
+    )
+    assert "superlative_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "column", "value"),
+    [
+        ("Its trend is rising.", "trend", "rising"),
+        ("Its mode is stable.", "mode", "stable"),
+        ("Its average kwh is 20.", "average_kwh", 20),
+        ("Its typicalLoad is 20.", "typicalLoad", 20),
+    ],
+)
+def test_a_summary_word_a_cited_value_or_its_column_holds_names_that_value(
+    text: str, column: str, value: Any
+) -> None:
+    read = rows_read("r2", [row(1, **{column: value})])
+    assert_ok(check(stmt(text, cell("r2", 1, column, value)), reads=[read]))
+
+
+_TRENDING = rows_read("r2", [row(1, trend="rising", average="high", score=6.5)])
+
+
+@pytest.mark.parametrize(
+    ("text", "columns"),
+    [
+        # a cited value holds the word, but as a phrase it describes the rows
+        ("On average it is high.", ("average", "score")),
+        # no cited value or column holds the word
+        ("Scores are rising.", ("score",)),
+        ("Scores rose to 6.5.", ("score",)),
+    ],
+)
+def test_a_summary_word_no_cited_value_names_is_refused(
+    text: str, columns: tuple[str, ...]
+) -> None:
+    values = {"trend": "rising", "average": "high", "score": 6.5}
+    facts = [cell("r2", 1, column, values[column]) for column in columns]
+    result = check(stmt(text, *facts), reads=[_TRENDING])
+    assert "summary_unsupported" in codes(result)
+
+
+def test_about_is_a_rough_amount_only_before_a_number() -> None:
+    fact = cell("r2", 1, "title", "Fix login")
+    assert_ok(check(stmt('"Fix login" is about login.', fact), reads=[R2]))
+    result = check(stmt("It scores about 6.5.", cell("r2", 1, "score", 6.5)), reads=[R2])
+    assert codes(result) == ["summary_unsupported"]
+
+
+# --- review of the change: wordings the first lists missed --------------------------------
+
+_FIX_LOGIN_OPEN = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open"))
+_FIX_LOGIN_SCORE = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "score", 6.5))
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        # a range with no range word: numbers from several rows, joined
+        ("Scores went from 3 to 6.5.", LOW_AND_HIGH),
+        ("Scores were 3-6.5.", LOW_AND_HIGH),
+        ("Scores were 3\u20136.5.", LOW_AND_HIGH),
+        ("Scores were 3 to 6.5 points.", LOW_AND_HIGH),
+        ("Scores ran 3 through 6.5.", LOW_AND_HIGH),
+        ("The spread was 3 to 6.5.", LOW_AND_HIGH),
+        # values from several rows of one column, no row named
+        ("The scores are 3 and 6.5.", LOW_AND_HIGH),
+        ("Review scores were either 3 or 6.5.", LOW_AND_HIGH),
+        ("The high was 6.5 and the low was 3.", LOW_AND_HIGH),
+        # the only one, and the rest by other words
+        ("Fix login is the only open review.", _FIX_LOGIN_OPEN),
+        ("Only Fix login is open.", _FIX_LOGIN_OPEN),
+        ("Fix login alone is open.", _FIX_LOGIN_OPEN),
+        ("Fix login is open; the remainder are closed.", _FIX_LOGIN_OPEN),
+        ("Fix login is open; the leftover reviews are closed.", _FIX_LOGIN_OPEN),
+        ("Fix login is open, and everything besides it is closed.", _FIX_LOGIN_OPEN),
+        ("Fix login is open, unlike its peers.", _FIX_LOGIN_OPEN),
+        # bounds
+        ("Scores hit a high of 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were capped at 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were 6.5 and lower.", (LOW_AND_HIGH[0],)),
+        ("Scores went up-to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were as-high-as 6.5.", (LOW_AND_HIGH[0],)),
+        # extremes
+        ("Fix login's 6.5 tops the list.", _FIX_LOGIN_SCORE),
+        ("Fix login leads with 6.5.", _FIX_LOGIN_SCORE),
+        ("Fix login is unmatched at 6.5.", _FIX_LOGIN_SCORE),
+        ("Fix login scores 6.5, the strongest.", _FIX_LOGIN_SCORE),
+        ("Fix login scores 6.5, above normal.", _FIX_LOGIN_SCORE),
+        ("Update docs is the runner-up at 3.", (cell("r2", 2, "title", "Update docs"),)),
+        # the rows as a whole
+        ("Scores avg 6.5.", (LOW_AND_HIGH[0],)),
+        ("As a rule, reviews score 6.5.", (LOW_AND_HIGH[0],)),
+        ("By and large, reviews score 6.5.", (LOW_AND_HIGH[0],)),
+        ("Reviews routinely score 6.5.", (LOW_AND_HIGH[0],)),
+        ("Reviews ordinarily score 6.5.", (LOW_AND_HIGH[0],)),
+        ("Reviews chiefly score 6.5.", (LOW_AND_HIGH[0],)),
+        ("The norm is 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores rise to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores climb to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores increase to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores jumped to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores improved to 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores plateaued at 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores hovered at 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were around three.", (LOW_AND_HIGH[1],)),
+        ("Scores were close to three.", (LOW_AND_HIGH[1],)),
+        ("Scores were approx. 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were near 6.5.", (LOW_AND_HIGH[0],)),
+        ("Scores were 6.5-ish.", (LOW_AND_HIGH[0],)),
+        ("Scores were ~6.5.", (LOW_AND_HIGH[0],)),
+        ("Usage was 6.5 a day.", (LOW_AND_HIGH[0],)),
+        ("Usage was 6.5 daily.", (LOW_AND_HIGH[0],)),
+        ("Usage was 6.5/day.", (LOW_AND_HIGH[0],)),
+    ],
+)
+def test_the_reviews_false_accepts_are_refused(
+    text: str, facts: tuple[dict[str, Any], ...]
+) -> None:
+    result = check(stmt(text, *facts, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False, text
+
+
+def test_a_summary_word_passes_only_inside_the_value_or_column_it_names() -> None:
+    months = rows_read("r2", [row(1, average_kwh=20), row(2, average_kwh=35)])
+    fact = cell("r2", 1, "average_kwh", 20)
+    assert_ok(check(stmt("Its average kwh is 20.", fact), reads=[months]))
+    # The column holds "average", but here it describes the rows as a whole.
+    assert "summary_unsupported" in codes(
+        check(stmt("Months average 20 kwh.", fact), reads=[months])
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "rows", "facts"),
+    [
+        (
+            "Fix login has 3 hours remaining.",
+            [row(1, title="Fix login", hours_remaining=3)],
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "hours_remaining", 3)),
+        ),
+        (
+            '"Auth spike" is open.',
+            [row(1, title="Auth spike", status="open")],
+            (cell("r2", 1, "title", "Auth spike"), cell("r2", 1, "status", "open")),
+        ),
+        (
+            "Peak load test is open.",
+            [row(1, title="Peak load test", status="open")],
+            (cell("r2", 1, "title", "Peak load test"), cell("r2", 1, "status", "open")),
+        ),
+        (
+            "Fix login's due date falls on Mon 2027-01-11.",
+            REVIEWS,
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "due", "Mon 2027-01-11")),
+        ),
+        (
+            "An open status does not mean Fix login is late.",
+            REVIEWS,
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open")),
+        ),
+        (
+            "Fix login is almost due: Mon 2027-01-11.",
+            REVIEWS,
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "due", "Mon 2027-01-11")),
+        ),
+        (
+            "Fix login scores 6.5, as per Table A.",
+            REVIEWS,
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "score", 6.5)),
+        ),
+        (
+            "Fix login is open, and its notes are up to date.",
+            REVIEWS,
+            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open")),
+        ),
+        (
+            "Fix login is due Mon 2027-01-11 and Update docs Tue 2027-01-12.",
+            REVIEWS,
+            (
+                cell("r2", 1, "title", "Fix login"),
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+                cell("r2", 2, "title", "Update docs"),
+                cell("r2", 2, "due", "Tue 2027-01-12"),
+            ),
+        ),
+        (
+            "2027-01-11: 6.5. 2027-01-12: 3.",
+            REVIEWS,
+            (
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+                cell("r2", 1, "score", 6.5),
+                cell("r2", 2, "due", "Tue 2027-01-12"),
+                cell("r2", 2, "score", 3),
+            ),
+        ),
+        (
+            "Fix login runs from 09:00 to 10:30.",
+            [row(1, title="Fix login", start="09:00", end="10:30")],
+            (
+                cell("r2", 1, "title", "Fix login"),
+                cell("r2", 1, "start", "09:00"),
+                cell("r2", 1, "end", "10:30"),
+            ),
+        ),
+    ],
+)
+def test_ordinary_statements_the_first_lists_refused_pass(
+    text: str, rows: Any, facts: tuple[dict[str, Any], ...]
+) -> None:
+    assert_ok(check(stmt(text, *facts, project="project-a"), reads=[rows_read("r2", rows)]))
+
+
+def test_values_from_several_rows_need_each_row_named() -> None:
+    facts = (cell("r2", 1, "due", "Mon 2027-01-11"), cell("r2", 2, "due", "Tue 2027-01-12"))
+    result = check(stmt("Reviews are due Mon 2027-01-11 and Tue 2027-01-12.", *facts), reads=[R2])
+    assert codes(result) == ["rows_unnamed"]
+    message = result.reasons[0].message
+    assert message.startswith("Statement 1 gives numbers, dates or times from several rows")
+    assert "2027" not in message and "due" not in message
+
+
+# --- security review of the change: how a value counts as said, and as a name ---------------
+
+
+@pytest.mark.parametrize(
+    ("text", "rows", "facts"),
+    [
+        # a range in number words
+        (
+            "Scores went from three to nine.",
+            SPREAD,
+            (cell("r2", 2, "score", 3), cell("r2", 3, "score", 9)),
+        ),
+        # dates written out
+        (
+            "Reviews are due January 11 and January 12.",
+            REVIEWS,
+            (cell("r2", 1, "due", "Mon 2027-01-11"), cell("r2", 2, "due", "Tue 2027-01-12")),
+        ),
+        # times with am and pm
+        (
+            "They start at 9:00 am and 10:30 am.",
+            [row(1, start="09:00"), row(2, start="10:30")],
+            (cell("r2", 1, "start", "09:00"), cell("r2", 2, "start", "10:30")),
+        ),
+        # negative numbers
+        (
+            "Changes were -5 and -3.",
+            [row(1, delta=-5), row(2, delta=-3)],
+            (cell("r2", 1, "delta", -5), cell("r2", 2, "delta", -3)),
+        ),
+        # a naming value every row shares names none of them
+        (
+            "The open ones score 6.5 and 3.",
+            REVIEWS,
+            (
+                cell("r2", 1, "score", 6.5),
+                cell("r2", 1, "status", "open"),
+                cell("r2", 2, "score", 3),
+                cell("r2", 2, "status", "open"),
+            ),
+        ),
+        # a value is a name only as a whole word, in its own case
+        (
+            "Scores were 6.5 and 3, a note.",
+            [row(1, title="A", score=6.5), row(2, title="B", score=3)],
+            (
+                cell("r2", 1, "score", 6.5),
+                cell("r2", 1, "title", "A"),
+                cell("r2", 2, "score", 3),
+                cell("r2", 2, "title", "B"),
+            ),
+        ),
+    ],
+)
+def test_values_from_several_rows_are_read_as_said_in_any_form(
+    text: str, rows: Any, facts: tuple[dict[str, Any], ...]
+) -> None:
+    result = check(stmt(text, *facts, project="project-a"), reads=[rows_read("r2", rows)])
+    assert result.ok is False, text
+    assert {"rows_unnamed", "superlative_unsupported"} & set(codes(result))
+
+
+def test_a_column_the_read_never_gave_names_nothing() -> None:
+    args = {"station": "station-a", "id": "table-a", "columns": ["score", "mostly_sunny"]}
+    read = rows_read("r2", [row(1, score=6.5), row(2, score=3)], args=args)
+    facts = (cell("r2", 1, "score", 6.5), cell("r2", 1, "mostly_sunny", None))
+    result = check(stmt("Scores were mostly sunny at 6.5.", *facts), reads=[read])
+    assert "summary_unsupported" in codes(result)
+
+
+# --- second security review: the structural rules' own edges --------------------------------
+
+
+def test_a_sorted_end_still_makes_a_range_need_the_other_end() -> None:
+    ascending = _score_sorted("r2", descending=False)  # first row: Update docs, 3
+    facts = (cell("r2", 2, "score", 3), cell("r2", 1, "score", 6.5))
+    result = check(
+        stmt("Scores went from 3 to 6.5.", *facts, project="project-a"), reads=[ascending]
+    )
+    assert "superlative_unsupported" in codes(result)
+
+
+def test_one_written_date_names_no_two_rows() -> None:
+    read = rows_read(
+        "r2",
+        [row(1, start="Sat 2027-01-02", score=6.5), row(2, start="Sun 2028-01-02", score=3)],
+    )
+    facts = (
+        cell("r2", 1, "score", 6.5),
+        cell("r2", 1, "start", "Sat 2027-01-02"),
+        cell("r2", 2, "score", 3),
+        cell("r2", 2, "start", "Sun 2028-01-02"),
+    )
+    result = check(stmt("On January 2 the scores were 6.5 and 3.", *facts), reads=[read])
+    assert "rows_unnamed" in codes(result)
+
+
+def test_a_row_is_not_named_by_the_values_being_compared() -> None:
+    read = rows_read("r2", [row(1, score=6.5, rank=3), row(2, score=3, rank=6.5)])
+    facts = (
+        cell("r2", 1, "score", 6.5),
+        cell("r2", 1, "rank", 3),
+        cell("r2", 2, "score", 3),
+        cell("r2", 2, "rank", 6.5),
+    )
+    result = check(stmt("The scores were 3 and 6.5.", *facts), reads=[read])
+    assert "rows_unnamed" in codes(result)
+
+
+def test_a_range_for_one_project_needs_a_read_filtered_to_it() -> None:
+    # Both ends are project-a's, but the reads also hold project-b's rows.
+    rows = (
+        row(1, title="Fix login", score=6.5, project="project-a"),
+        row(2, title="Update docs", score=3, project="project-a"),
+        row(3, title="Tidy up", score=5, project="project-b"),
+    )
+    base = {"station": "station-a", "id": "table-a"}
+    ascending = rows_read(
+        "r2", [rows[1], rows[2], rows[0]], args={**base, "sort": ["score"]}, about=BY_COLUMN
+    )
+    descending = rows_read(
+        "r3", [rows[0], rows[2], rows[1]], args={**base, "sort": ["-score"]}, about=BY_COLUMN
+    )
+    facts = (cell("r2", 2, "score", 3), cell("r3", 1, "score", 6.5))
+    result = check(
+        stmt("Its scores ran 3 to 6.5.", *facts, project="project-a"),
+        reads=[ascending, descending],
+    )
+    assert "project_total_unfiltered" in codes(result)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scores went from 3 points to 6.5 points.",
+        "Scores went from 3 kWh to 6.5 kWh.",
+        "Prices ran $3 to $6.5.",
+        "Scores went from 3% to 6.5%.",
+        "Temperatures ran 3\u00b0 to 6.5\u00b0.",
+    ],
+)
+def test_a_joined_range_with_units_is_a_range(text: str) -> None:
+    result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
+    assert result.ok is False
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Scores went from 3 kWh (Update docs) to 6.5 kWh (Fix login).",
+        "Prices ran $3 (Update docs) to $6.5 (Fix login).",
+    ],
+)
+def test_naming_the_rows_is_no_way_around_a_joined_range(text: str) -> None:
+    facts = (
+        *LOW_AND_HIGH,
+        cell("r2", 1, "title", "Fix login"),
+        cell("r2", 2, "title", "Update docs"),
+    )
+    result = check(stmt(text, *facts, project="project-a"), reads=[SPREAD_READ])
+    assert "superlative_unsupported" in codes(result)
