@@ -6004,3 +6004,24 @@ def test_numbers_and_nulls_are_written_plainly() -> None:
     nulls = {"field": "owner", "op": "in", "value": [None, "Zed"]}
     read = rows_read("r2", COUNT_ROWS, args=_count_args(nulls), total=2)
     assert _written(check(cstmt(), reads=[read])) == ['2 reviews have owner "Zed" or nothing.']
+
+
+# --- diagnostic round 2: a list of (name, value) pairs where every value is the same ----------
+
+
+def test_rows_paired_with_the_same_value_are_named_by_their_own_unique_values() -> None:
+    read = rows_read(
+        "r2",
+        [row(1, day="Wed 2026-12-23", kwh=25.3), row(2, day="Fri 2026-12-18", kwh=25.3)],
+    )
+    facts = (
+        cell("r2", 1, "day", "Wed 2026-12-23"),
+        cell("r2", 1, "kwh", 25.3),
+        cell("r2", 2, "day", "Fri 2026-12-18"),
+        cell("r2", 2, "kwh", 25.3),
+    )
+    text = "Wed 2026-12-23 used 25.3 kWh and Fri 2026-12-18 used 25.3 kWh."
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+    # Still refused: values with no pairing at all.
+    only = (facts[1], facts[3])
+    assert "rows_unnamed" in codes(check(stmt("Both used 25.3 kWh.", *only), reads=[read]))

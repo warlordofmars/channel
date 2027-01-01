@@ -1164,3 +1164,15 @@ def test_the_prompt_says_a_count_is_a_count_statement() -> None:
     assert "A text statement may not give a count, in digits or in words" in ag.ASK_TEMPLATE
     # Text facts are cells and the clock only.
     assert "total: the read's total" not in ag.ASK_TEMPLATE
+
+
+def test_the_prompt_keeps_answers_to_the_cited_rows_named_as_a_person_knows_them() -> None:
+    # Diagnostic round 2 on c9df87c: "the other two items ...", "Order o4", a cut-off list.
+    assert (
+        "- Say nothing about rows no fact cites: not what they hold, not that they are missing."
+        in (ag.ASK_TEMPLATE)
+    )
+    assert "- Name a row the way a person knows it (its title, name or date), never by an id." in (
+        ag.ASK_TEMPLATE
+    )
+    assert "An answer may cite at most 40 facts in all" in ag.ASK_TEMPLATE

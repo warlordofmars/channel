@@ -495,3 +495,7 @@ def test_submit_answer_offers_count_statements_and_text_facts_of_cells_and_the_c
     assert fact["properties"]["kind"]["enum"] == ["cell", "clock"]
     assert "key" not in fact["properties"]
     assert '{"count": {"read": "rN"}}' in tl.SUBMIT_DESCRIPTION
+
+
+def test_the_cut_off_text_gives_the_facts_budget() -> None:
+    assert "at most 8 short statements and 40 facts in all" in tl.CUT_OFF
