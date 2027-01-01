@@ -6189,17 +6189,25 @@ def test_v2_a_zero_under_not_equal_is_written_without_a_double_negative() -> Non
     # §4.2 v2: a row with nothing in status matches != "closed", so a zero
     # means every review has status "closed".
     read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
-    assert _written(check(cstmt(), reads=[read])) == ['No reviews have status other than "closed".']
+    assert _written(check(cstmt(), reads=[read])) == ['No reviews lack status "closed".']
+
+
+def test_v2_a_zero_under_not_equal_on_a_column_of_several_values_stays_true() -> None:
+    # A review tagged ["bug", "ui"] does not match != "bug": it has the tag.
+    # "lack" says just that; "other than" would be false of it.
+    tags = {"field": "tags", "op": "!=", "value": "bug"}
+    read = rows_read("r2", [], args=_count_args(tags), total=0)
+    assert _written(check(cstmt(), reads=[read])) == ['No reviews lack tags "bug".']
 
 
 def test_v2_a_zero_under_not_equal_beside_other_filters_and_a_search() -> None:
     read = rows_read("r2", [], args=_count_args(OPEN, NOT_CLOSED), total=0)
     assert _written(check(cstmt(), reads=[read])) == [
-        'No reviews have status "open" and have status other than "closed".'
+        'No reviews have status "open" and lack status "closed".'
     ]
     searched = rows_read("r2", [], args=_count_args(NOT_CLOSED, text="login"), total=0)
     assert _written(check(cstmt(), reads=[searched])) == [
-        'I found no review that says "login" and has status other than "closed".'
+        'I found no review that says "login" and lacks status "closed".'
     ]
 
 
@@ -6255,23 +6263,59 @@ def test_v2_a_model_cannot_mark_a_read_exact() -> None:
     assert _partial(result, read) == [True]
 
 
-# (b): the first row of a sorted read, backing an order word.
+# (b): the first row of a sorted read, held up as the extreme of its sort column.
 
 TOP = (
-    row(1, title="Fix login", status="open", due="Mon 2027-01-11", score=9, project="project-a"),
-    row(2, title="Update docs", status="open", due="Tue 2027-01-12", score=7, project="project-a"),
+    row(
+        1,
+        title="Fix login",
+        status="open",
+        due="Mon 2027-01-11",
+        score=9,
+        rating=5,
+        app="v2.1",
+        tags=["ui"],
+        project="project-a",
+    ),
+    row(
+        2,
+        title="Update docs",
+        status="open",
+        due="Tue 2027-01-12",
+        score=7,
+        rating=8,
+        app="v2.2",
+        tags=["docs"],
+        project="project-a",
+    ),
 )
+UP = (TOP[1], TOP[0])  # by score, or by due the other way
 TOP_SCORE = cell("r2", 1, "score", 9)
 TOP_TITLE = cell("r2", 1, "title", "Fix login")
+DAYS = {"one": "day", "many": "days"}
+POWER = (row(1, day="Mon 2027-01-04", kwh=31.7), row(2, day="Tue 2027-01-05", kwh=28))
+MOST_POWER = stmt(
+    "Mon 2027-01-04 used the most power, 31.7 kWh.",
+    cell("r2", 1, "day", "Mon 2027-01-04"),
+    cell("r2", 1, "kwh", 31.7),
+)
 
 
-def _top(sort: Any = ("-score",), rows: Any = TOP, total: Any = 9, **extra: Any) -> RecordedRead:
-    """An incomplete read of reviews sorted by ``sort``, with ``extra`` arguments."""
+def _top(
+    sort: Any = ("-score",),
+    rows: Any = TOP,
+    total: Any = 9,
+    row_is: Any = None,
+    read_id: str = "r2",
+    **extra: Any,
+) -> RecordedRead:
+    """An incomplete read sorted by ``sort``, with ``extra`` arguments."""
     args = {"station": "station-a", "id": "table-a", "sort": list(sort), **extra}
-    return rows_read("r2", rows, args=args, total=total, complete=False)
+    return rows_read(read_id, rows, args=args, total=total, complete=False, row_is=row_is)
 
 
 HIGHEST = stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE)
+LATEST = stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12"))
 
 
 @pytest.mark.parametrize(
@@ -6279,20 +6323,25 @@ HIGHEST = stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE)
     [
         pytest.param(HIGHEST, _top(), id="highest, sorted down, row 2 lower"),
         pytest.param(
+            MOST_POWER, _top(("-kwh",), rows=POWER, row_is=DAYS), id="the most, with the day"
+        ),
+        pytest.param(
             stmt("The score peaks at 9.", TOP_SCORE), _top(where=[]), id="bound word, empty where"
         ),
         pytest.param(
+            stmt("The score is no more than 9.", TOP_SCORE),
+            _top(),
+            id="a bound word holding hint words",
+        ),
+        pytest.param(
             stmt("The lowest score is 7.", cell("r2", 2, "score", 7)),
-            _top(("score",), rows=(TOP[1], TOP[0])),
+            _top(("score",), rows=UP),
             id="lowest, sorted up",
         ),
         pytest.param(
-            stmt("It has the best score, 9.", TOP_SCORE), _top(), id="either-way word, down"
-        ),
-        pytest.param(
-            stmt("It has the best score, 7.", cell("r2", 2, "score", 7)),
-            _top(("score", "-due"), rows=(TOP[1], TOP[0])),
-            id="either-way word, up, two sort columns",
+            stmt("The lowest score is 7.", cell("r2", 2, "score", 7)),
+            _top(("score", "-due"), rows=UP),
+            id="two sort columns",
         ),
         pytest.param(HIGHEST, _top(rows=TOP[:1], total=1), id="the only row"),
         pytest.param(
@@ -6300,15 +6349,36 @@ HIGHEST = stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE)
             _top(),
             id="the same cell twice",
         ),
+        pytest.param(LATEST, _top(("-due",), rows=UP), id="latest date"),
         pytest.param(
-            stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
-            _top(("-due",), rows=(TOP[1], TOP[0])),
-            id="latest date",
+            stmt("The most recent is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
+            _top(("-due",), rows=UP),
+            id="most recent, not the most",
         ),
         pytest.param(
-            stmt('The best title is "Update docs".', cell("r2", 2, "title", "Update docs")),
-            _top(("-title",), rows=(TOP[1], TOP[0])),
-            id="text, different words",
+            stmt("The next review is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
+            _top(("due",)),
+            id="next, sorted up",
+        ),
+        pytest.param(
+            stmt(
+                'The highest score is 9, for "Best practices".',
+                cell("r2", 1, "score", 9),
+                cell("r2", 1, "title", "Best practices"),
+            ),
+            _top(rows=(row(1, title="Best practices", score=9), TOP[1])),
+            id="an order word inside a cited name",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", which is open and done, has the highest score, 9.',
+                TOP_TITLE,
+                cell("r2", 1, "status", "open"),
+                cell("r2", 1, "done", True),
+                TOP_SCORE,
+            ),
+            _top(rows=({**TOP[0], "done": True}, TOP[1])),
+            id="cells that name the row",
         ),
     ],
 )
@@ -6318,22 +6388,52 @@ def test_v2_a_true_maximum_is_not_partial(statement: dict[str, Any], read: Recor
     assert _partial(result, read) == [False]
 
 
-def _tied(value: Any, second: Any) -> tuple[RecordedRead, dict[str, Any]]:
+def _tied(value: Any, second: Any) -> tuple[dict[str, Any], RecordedRead]:
     rows = (row(1, title="Fix login", score=value), row(2, title="Update docs", score=second))
-    return _top(rows=rows), stmt("It has the best score.", cell("r2", 1, "score", value))
+    return stmt("It has the highest score, 9.", cell("r2", 1, "score", value)), _top(rows=rows)
+
+
+def _due_tied(second: str) -> tuple[dict[str, Any], RecordedRead]:
+    rows = (
+        row(1, title="Fix login", due="Mon 2027-01-11"),
+        row(2, title="Update docs", due=second),
+    )
+    return (
+        stmt("The latest is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
+        _top(("-due",), rows=rows),
+    )
+
+
+def _with(**columns: Any) -> RecordedRead:
+    return _top(rows=({**TOP[0], **columns}, TOP[1]))
 
 
 @pytest.mark.parametrize(
     ("statement", "read"),
     [
-        pytest.param(*reversed(_tied(9, 9)), id="a tie"),
-        pytest.param(*reversed(_tied(9, 9.0)), id="a tie, 9 and 9.0"),
-        pytest.param(*reversed(_tied("Zed", "zed ")), id="a tie, text by case and spacing"),
-        pytest.param(*reversed(_tied(True, False)), id="not a number or a text"),
-        pytest.param(*reversed(_tied(9, "8")), id="two kinds"),
-        pytest.param(*reversed(_tied(9, None)), id="nothing in row 2"),
-        pytest.param(*reversed(_tied(9, [8, 7])), id="several values in row 2"),
-        pytest.param(*reversed(_tied(None, 9)), id="nothing in row 1"),
+        pytest.param(*_tied(9, 9), id="a tie"),
+        pytest.param(*_tied(9, 9.0), id="a tie, 9 and 9.0"),
+        pytest.param(*_tied(9, "8"), id="two kinds"),
+        pytest.param(*_tied(9, None), id="nothing in row 2"),
+        pytest.param(*_tied(9, [8, 7]), id="several values in row 2"),
+        pytest.param(*_due_tied("Mon 2027-01-11T00:00:00-05:00"), id="a date and its day's time"),
+        pytest.param(*_due_tied("Tue 2027-01-11 (a Monday)"), id="a date and its wrong weekday"),
+        pytest.param(*_due_tied("soon"), id="a date and a text"),
+        pytest.param(
+            stmt("It has the highest score.", cell("r2", 1, "score", None)),
+            _top(rows=(row(1, title="Fix login", score=None), TOP[1])),
+            id="nothing in row 1",
+        ),
+        pytest.param(
+            stmt("It has the highest score.", cell("r2", 1, "score", True)),
+            _top(rows=(row(1, title="Fix login", score=True), row(2, score=False))),
+            id="true and false",
+        ),
+        pytest.param(
+            stmt('The latest title is "Update docs".', cell("r2", 2, "title", "Update docs")),
+            _top(("-title",), rows=UP),
+            id="a sort on text",
+        ),
         pytest.param(HIGHEST, _top(rows=TOP[:1]), id="no second row, total 9"),
         pytest.param(HIGHEST, _top(rows=TOP[:1], total=True), id="a total that is no number"),
         pytest.param(HIGHEST, _top(where=[OPEN]), id="filtered"),
@@ -6341,6 +6441,11 @@ def _tied(value: Any, second: Any) -> tuple[RecordedRead, dict[str, Any]]:
         pytest.param(HIGHEST, _top(text=""), id="an empty search"),
         pytest.param(
             stmt('"Fix login" has score 9.', TOP_TITLE, TOP_SCORE), _top(), id="no order word"
+        ),
+        pytest.param(
+            stmt('"Fix login" has the highest score.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="the value left unsaid",
         ),
         pytest.param(
             stmt(
@@ -6353,6 +6458,140 @@ def _tied(value: Any, second: Any) -> tuple[RecordedRead, dict[str, Any]]:
             _top(),
             id="a cell from row 2 of the same read",
         ),
+        # The outside review's cases: an order word about another column, or
+        # a word that ranks, compares or negates.
+        pytest.param(
+            stmt(
+                '"Fix login" has the best rating, 5.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "rating", 5),
+            ),
+            _top(),
+            id="an either-way word about another column",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and the largest rating, 5.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "rating", 5),
+            ),
+            _top(),
+            id="another number beside the sorted one",
+        ),
+        pytest.param(
+            stmt(
+                'Like most reviews, "Fix login", with score 9, is open.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "status", "open"),
+            ),
+            _top(),
+            id="most as a quantity",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and is due first, on Mon 2027-01-11.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+            ),
+            _top(),
+            id="a rank word",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and the closest due date, Mon 2027-01-11.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+            ),
+            _top(),
+            id="another -est word",
+        ),
+        pytest.param(
+            stmt('"Fix login" is the cheapest, at 9.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="an -est word of no set direction",
+        ),
+        pytest.param(
+            stmt('"Fix login" is in last place, at 9.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="last place",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", with score 9, does not have the highest score.', TOP_TITLE, TOP_SCORE
+            ),
+            _top(),
+            id="a negation",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", with score 9, doesn\u2019t have the highest score.',
+                TOP_TITLE,
+                TOP_SCORE,
+            ),
+            _top(),
+            id="a contracted negation",
+        ),
+        pytest.param(
+            stmt(
+                "Mon 2027-01-04 is the latest day, with 31.7 kWh.",
+                cell("r2", 1, "day", "Mon 2027-01-04"),
+                cell("r2", 1, "kwh", 31.7),
+            ),
+            _top(("-kwh",), rows=POWER, row_is=DAYS),
+            id="a time word over an amount",
+        ),
+        pytest.param(
+            stmt("The highest due is Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
+            _top(("-due",), rows=UP),
+            id="an amount word over a time",
+        ),
+        pytest.param(
+            stmt(
+                "The latest is due Tue 2027-01-12, and it scores 7.",
+                cell("r2", 2, "due", "Tue 2027-01-12"),
+                cell("r2", 2, "score", 7),
+            ),
+            _top(("-due",), rows=UP),
+            id="a number beside a time",
+        ),
+        pytest.param(
+            stmt(
+                "The peak was 31.7 kWh, on Mon 2027-01-04T09:00:00-05:00.",
+                cell("r2", 1, "kwh", 31.7),
+                cell("r2", 1, "day", "Mon 2027-01-04T09:00:00-05:00"),
+            ),
+            _top(
+                ("-kwh",),
+                rows=(row(1, day="Mon 2027-01-04T09:00:00-05:00", kwh=31.7), POWER[1]),
+                row_is=DAYS,
+            ),
+            id="a time, not a day, beside an amount",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" on v2.1 has the highest score, 9.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "app", "v2.1"),
+            ),
+            _top(),
+            id="a text with a number beside an amount",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", tagged "ui", has the highest score, 9.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "tags", ["ui"]),
+            ),
+            _top(),
+            id="a list beside an amount",
+        ),
     ],
 )
 def test_v2_anything_short_of_a_true_maximum_stays_partial(
@@ -6364,10 +6603,10 @@ def test_v2_anything_short_of_a_true_maximum_stays_partial(
 
 
 def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
-    # "highest" rests on r3, sorted down and complete; r2 is sorted up, and no
-    # ascending word takes its first row, so its incompleteness still counts.
-    down = rows_read("r3", TOP, args={"station": "station-a", "id": "table-a", "sort": ["-score"]})
-    up = _top(("score",), rows=(TOP[1], TOP[0]))
+    # "highest" rests on r3, sorted down; r2 is sorted up, and no ascending
+    # word takes its first row, so its incompleteness still counts.
+    down = _top(read_id="r3")
+    up = _top(("score",), rows=UP)
     text = 'The highest score is 9, and "Update docs" has 7.'
     facts = (
         cell("r3", 1, "score", 9),
@@ -6377,6 +6616,22 @@ def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
     result = check(stmt(text, *facts), reads=[down, up])
     assert result.statements[0].exact_reads == frozenset({"r3"})
     assert _partial(result, down, up) == [True]
+
+
+def test_v2_an_order_word_of_one_kind_exempts_no_read_of_the_other() -> None:
+    # "latest" orders r3's dates; r2's first row, sorted by rating, is only
+    # cited, and stays partial.
+    dates = _top(("-due",), rows=UP, read_id="r3")
+    ratings = _top(("-rating",), rows=(row(1, title="Best practices", rating=5), TOP[1]))
+    text = 'The latest is due Tue 2027-01-12, and "Best practices" has a rating of 5.'
+    facts = (
+        cell("r3", 2, "due", "Tue 2027-01-12"),
+        cell("r2", 1, "title", "Best practices"),
+        cell("r2", 1, "rating", 5),
+    )
+    result = check(stmt(text, *facts), reads=[dates, ratings])
+    assert result.statements[0].exact_reads == frozenset({"r3"})
+    assert _partial(result, dates, ratings) == [True]
 
 
 def test_v2_each_statement_is_judged_on_its_own() -> None:

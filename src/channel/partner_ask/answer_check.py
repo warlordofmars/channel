@@ -89,7 +89,7 @@ How the text is read:
   filtered column in ``empty_columns``, or with an ``empty_columns`` it
   can't read, is ``count_unsure``. A ``!=`` matches a row with nothing in
   the column (contract v2 §4.2), so a zero under it is every row and is
-  said with "other than" ('No reviews have status other than "closed".').
+  said with "lack" ('No reviews lack status "closed".').
   A zero from a text search keeps the humble
   form ('I found no review that says "x".'). A count statement with no
   declared project is read as about the project an earlier statement
@@ -780,6 +780,87 @@ EITHER_WAY_WORDS = (
     "than any",
     "than all",
     "any other",
+)
+# Channel owns these lists (contract v2 §7 (b), #705). The first row of a read
+# sorted by a column stands for every row only under an order word that orders
+# what the column holds: a time word for a date or time, an amount word for a
+# number. These are the time words; every other word of ASCENDING_WORDS,
+# DESCENDING_WORDS and their bound words is an amount word, and so are "the
+# most" and "the least" (never a bare "most", as in "most reviews").
+TIME_ORDER_WORDS = (
+    "next",
+    "earliest",
+    "soonest",
+    "oldest",
+    "least recent",
+    "as early as",
+    "no earlier than",
+    "or later",
+    "and later",
+    "latest",
+    "newest",
+    "most recent",
+    "as late as",
+    "no later than",
+    "or earlier",
+    "and earlier",
+)
+# Words that rank, compare or negate, which no word above pins to the sorted
+# column. Any of them outside every name, like an either-way, range or other
+# "-est" word, keeps the read partial.
+ORDER_HINT_WORDS = (
+    "first",
+    "last",
+    "top",
+    "bottom",
+    "second",
+    "third",
+    "ahead",
+    "behind",
+    "before",
+    "after",
+    "earlier",
+    "later",
+    "higher",
+    "lower",
+    "more",
+    "less",
+    "fewer",
+    "greater",
+    "bigger",
+    "smaller",
+    "larger",
+    "longer",
+    "shorter",
+    "above",
+    "below",
+    "over",
+    "under",
+    "than",
+    "rank",
+    "ranks",
+    "ranked",
+    "ranking",
+    "place",
+    "lead",
+    "leading",
+    "led",
+    "trail",
+    "trails",
+    "trailing",
+    "record",
+    "beat",
+    "beats",
+    "at least",
+    "at most",
+    "not",
+    "no",
+    "never",
+    "neither",
+    "nor",
+    "none",
+    "nothing",
+    "without",
 )
 # Channel owns this list: words that describe the rows as a whole (what they
 # mostly or on average are, a pattern, a trend, a rate, a rough amount). No
@@ -1509,7 +1590,40 @@ _ROUGH_MARKS = re.compile(
 )
 _EST = re.compile(_WORD_BEFORE + r"[^\W\d_]{3,}est" + _WORD_AFTER, re.IGNORECASE)
 _EST_EXCEPTIONS = frozenset(EST_EXCEPTIONS)
-_DIRECTED_WORDS = frozenset(ASCENDING_WORDS + DESCENDING_WORDS)
+
+
+def _extreme_key(phrase: str) -> str:
+    return " ".join(phrase.replace("-", " ").replace("\u2019", "'").casefold().split())
+
+
+# Each order word that may let a first row stand for every row (contract v2
+# §7 (b)), by what it orders ("time" or "amount") and whether it is descending.
+_EXTREME_WORDS: dict[str, tuple[str, bool]] = {
+    _extreme_key(word): ("time" if word in TIME_ORDER_WORDS else "amount", descending)
+    for words, descending in (
+        (ASCENDING_WORDS + ASCENDING_BOUND_WORDS, False),
+        (DESCENDING_WORDS + DESCENDING_BOUND_WORDS, True),
+    )
+    for word in words
+} | {"the most": ("amount", True), "the least": ("amount", False)}
+
+
+def _overlapping(pattern: re.Pattern[str]) -> re.Pattern[str]:
+    """``pattern`` read at every position, so matches may overlap: group 1
+    is each match ("The most recent" holds "The most" and "most recent")."""
+    return re.compile(f"(?=({pattern.pattern}))", pattern.flags)
+
+
+_EXTREME = _overlapping(_hyphened_any_of(tuple(_EXTREME_WORDS)))
+_NOT_EXTREME = _overlapping(
+    _hyphened_any_of(EITHER_WAY_WORDS + EITHER_WAY_BOUND_WORDS + RANGE_WORDS + ORDER_HINT_WORDS)
+)
+_NEGATED = re.compile(
+    r"n['\u2019\u02bc]t" + _WORD_AFTER + "|" + _WORD_BEFORE + "cannot" + _WORD_AFTER,
+    re.IGNORECASE,
+)
+# "-est" words that are neither exceptions nor order words of _EXTREME_WORDS.
+_EXTREME_EST_SKIP = _EST_EXCEPTIONS | frozenset(_EXTREME_WORDS)
 _CLAIM_WORD_EXCEPTIONS = _hyphened_any_of(CLAIM_WORD_EXCEPTIONS)
 # Two numbers, dates or times joined as a range ("3-6.5", "3 to 6.5",
 # "from Mon 2027-01-11 to Wed 2027-01-13"), read on a copy with every date
@@ -3071,11 +3185,11 @@ def _count_sentence(
 def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | None:
     """One filter as words ("have status open"), or None when it can't be said.
 
-    ``zero``: the count is none, so a ``!=`` is said as "other than" rather
-    than a second "not" ("No reviews have status other than "closed"."). A
-    row with nothing there matches ``!=`` (v2 §4.2), so a count over none
-    says it too ("2 reviews do not have status "closed"."), and none of
-    them then means every row holds the value: "other than" says no less.
+    ``zero``: the count is none, so a ``!=`` is said with "lack" rather
+    than a second "not" ('No reviews lack status "closed".'). ``!=`` is the
+    exact opposite of ``=`` (v2 §4.2): a row matches when none of its values
+    in the column is the value, nothing there included, which is just what
+    "do not have" and "lack" say, for a cell of several values too.
     """
     # The field is a column the read bears out (checked before), so a text.
     field, op, value = str(where.get("field")), where.get("op"), where.get("value")
@@ -3106,7 +3220,7 @@ def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | N
         return f"{have} {name} {written}"
     if op == "!=":
         if zero:
-            return f"{have} {name} other than {written}"
+            return f"{'lack' if plural else 'lacks'} {name} {written}"
         return f"{'do' if plural else 'does'} not have {name} {written}"
     if op == "contains":
         return f"{have} {name} containing {written}"
@@ -3267,13 +3381,6 @@ class _StatementCheck:
             or self._claimed(_EITHER_WAY_BOUND)
             or self._est_claimed()
         )
-        # An order word that names no direction: the either-way words, less
-        # the "-est" words that name one ("highest" is only descending).
-        self.undirected = (
-            self._order_claimed(_EITHER_WAY)
-            or self._claimed(_EITHER_WAY_BOUND)
-            or self._est_claimed(directed=False)
-        )
         # What the text says, read with the check's own parsers, and a copy
         # with every number, date and time marked (see _JOINED).
         self._read_said()
@@ -3327,20 +3434,99 @@ class _StatementCheck:
 
     def exact_reads(self) -> frozenset[str]:
         """The reads whose ``complete: false`` a passed statement does not pass
-        on (contract v2 §7 (b)): each one it takes only first-row cells from,
-        backing one of its order words (see _backs_extreme)."""
-        directions: list[bool | None] = []
-        if self.ascending:
-            directions.append(False)
-        if self.descending:
-            directions.append(True)
-        if self.undirected:
-            directions.append(None)
+        on (contract v2 §7 (b)): each sorted read whose first row the text
+        holds up as the extreme of its sort column (see _backs_extreme)."""
+        words = self._extreme_words()
+        if not words:
+            return frozenset()
         return frozenset(
-            group[0].fact.read
-            for group in self._rows_groups()
-            if any(_backs_extreme(group, descending) for descending in directions)
+            group[0].fact.read for group in self._rows_groups() if self._backs_extreme(group, words)
         )
+
+    def _extreme_words(self) -> list[tuple[str, bool]]:
+        """What each order word outside every name orders, and which way (see
+        _EXTREME_WORDS). Empty when there is none, or when the text holds any
+        other order, rank, comparison or negation word: the longest of words
+        that overlap counts ("the most recent" is "most recent")."""
+        found: list[tuple[int, int, tuple[str, bool] | None]] = [
+            (*m.span(1), _EXTREME_WORDS[_extreme_key(m.group(1))])
+            for m in _EXTREME.finditer(self.text)
+        ]
+        found.extend((*m.span(1), None) for m in _NOT_EXTREME.finditer(self.text))
+        found.extend((m.start(), m.end(), None) for m in _NEGATED.finditer(self.text))
+        found.extend(
+            (m.start(), m.end(), None)
+            for m in _EST.finditer(self.text)
+            if m.group().casefold() not in _EXTREME_EST_SKIP
+        )
+        kept: list[tuple[int, int, tuple[str, bool] | None]] = []
+        for start, end, what in sorted(found, key=lambda f: (f[0] - f[1], f[0])):
+            if not any(s < end and start < e for s, e, _ in kept):
+                kept.append((start, end, what))
+        words: list[tuple[str, bool]] = []
+        for start, end, what in kept:
+            if self._named(start, end):
+                continue
+            if what is None:
+                return []
+            words.append(what)
+        return words
+
+    def _backs_extreme(self, group: list[_Cite], words: list[tuple[str, bool]]) -> bool:
+        """Contract v2 §7 (b) for one read's cites: the read has no ``where``,
+        ``text`` or ``not_ordered``; every cite is a cell of its first row;
+        every order word orders what its first sort column holds, in the
+        sort's direction; the text says that row's value there; every other
+        cited cell only names the row (see _names_row); and the row is the
+        one extreme: the total is 1, or the second row surely differs."""
+        first = group[0]
+        result, args = first.rows_result, first.args
+        assert result is not None  # a group holds cites of a rows read with a result
+        rows, sort = result.get("rows"), args.get("sort")
+        if not (
+            isinstance(rows, (list, tuple))
+            and len(rows) > 0
+            and isinstance(rows[0], Mapping)
+            and isinstance(sort, (list, tuple))
+            and len(sort) > 0
+            and isinstance(sort[0], str)
+            and args.get("where") in (None, [], ())
+            and args.get("text") is None
+            and not _truthy(result.get("not_ordered"))
+        ):
+            return False
+        descending = sort[0].startswith("-")
+        column = sort[0].removeprefix("-")
+        top = _sort_value(rows[0], column)
+        kind = _sort_kind(top)
+        if kind is None or any(word != (kind, descending) for word in words):
+            return False
+        said = False
+        for cite in group:
+            fact = cite.fact
+            if fact.kind != "cell" or fact.row != rows[0].get("ref"):
+                return False
+            if fact.column == column:
+                said |= self._says_as(fact.value, kind)
+            elif not _names_row(fact.value, kind):
+                return False
+        if not said:
+            return False
+        total = result.get("total")
+        if type(total) is int and total == 1:
+            return True
+        return (
+            len(rows) > 1
+            and isinstance(rows[1], Mapping)
+            and _differs(top, _sort_value(rows[1], column), kind)
+        )
+
+    def _says_as(self, value: Any, kind: str) -> bool:
+        """The text says the number, or a date of the time, ``value`` holds."""
+        if kind == "amount":
+            return self._says(value)
+        days = self.context.listing(value).dates if isinstance(value, str) else frozenset()
+        return any(self._date_said(day) for day in days)
 
     # --- what the statement lists ---
 
@@ -3778,12 +3964,10 @@ class _StatementCheck:
         """A word of ``pattern`` outside every name span."""
         return any(not self._named(*m.span()) for m in pattern.finditer(self.text))
 
-    def _est_claimed(self, *, directed: bool = True) -> bool:
-        """A word ending in "est" that EST_EXCEPTIONS does not hold, outside every
-        name; with ``directed`` False, nor one of the directed order words."""
-        skip = _EST_EXCEPTIONS if directed else _EST_EXCEPTIONS | _DIRECTED_WORDS
+    def _est_claimed(self) -> bool:
+        """A word ending in "est" that EST_EXCEPTIONS does not hold, outside every name."""
         return any(
-            m.group().casefold() not in skip and not self._named(*m.span())
+            m.group().casefold() not in _EST_EXCEPTIONS and not self._named(*m.span())
             for m in _EST.finditer(self.text)
         )
 
@@ -4190,41 +4374,6 @@ def _first_of_sort(cite: _Cite, descending: bool | None) -> bool:
     )
 
 
-def _backs_extreme(group: list[_Cite], descending: bool | None) -> bool:
-    """Contract v2 §7 (b): every fact of ``group`` (one read's) is a cell of
-    its first row, one of them that row's cell in the first sort column
-    (``descending`` the direction, None either: see _first_of_sort), and
-    that row is the one extreme: the read has no ``where`` and no ``text``,
-    and its total is 1 or its second row's value there is another."""
-    first = group[0]
-    result, args = first.rows_result, first.args
-    rows = result.get("rows") if result is not None else None
-    if not (
-        isinstance(rows, (list, tuple))
-        and args.get("where") in (None, [], ())
-        and args.get("text") is None
-        and any(_first_of_sort(cite, descending) for cite in group)
-        and all(cite.fact.kind == "cell" and cite.fact.row == _first_ref(rows) for cite in group)
-    ):
-        return False
-    assert result is not None  # rows came from it
-    total = result.get("total")
-    if type(total) is int and total == 1:
-        return True
-    sort = args["sort"]  # _first_of_sort found a text first
-    column = sort[0].removeprefix("-")
-    return (
-        len(rows) > 1
-        and isinstance(rows[1], Mapping)
-        and _differs(_sort_value(rows[0], column), _sort_value(rows[1], column))
-    )
-
-
-def _first_ref(rows: Sequence[Any]) -> Any:
-    """The first row's ``ref``, or None."""
-    return rows[0].get("ref") if rows and isinstance(rows[0], Mapping) else None
-
-
 def _sort_value(row: Mapping[str, Any], column: str) -> Any:
     """The row's one value in ``column``, or None when it has nothing there,
     several values, or a list or object."""
@@ -4234,13 +4383,44 @@ def _sort_value(row: Mapping[str, Any], column: str) -> Any:
     return values[0]
 
 
-def _differs(a: Any, b: Any) -> bool:
-    """Two sort values that surely differ: two numbers by value, or two texts
-    by their words without regard to case. Anything else might be a tie."""
-    if isinstance(a, str) and isinstance(b, str):
-        return _norm(a) != _norm(b)
-    na, nb = _num(a), _num(b)
-    return na is not None and nb is not None and na != nb
+def _sort_kind(value: Any) -> str | None:
+    """What a sort value is for the order words: "amount" for a number, "time"
+    for a text holding a date, None for anything else."""
+    if _num(value) is not None:
+        return "amount"
+    if isinstance(value, str) and _ISO_DATE.search(value):
+        return "time"
+    return None
+
+
+def _names_row(value: Any, kind: str) -> bool:
+    """A cell beside the sorted one that only names its row: nothing, true or
+    false, a text with no digit (a title), or, beside an amount, a date (the
+    row's day). Never another value an order word could be about."""
+    if value is None or isinstance(value, bool):
+        return True
+    if not isinstance(value, str):
+        return False
+    if not _ASCII_DIGIT.search(value):
+        return True
+    return kind == "amount" and _ISO_DATE.fullmatch(_weekday_free(value)) is not None
+
+
+def _weekday_free(text: str) -> str:
+    """A date as the partner writes it, less its weekday: "Mon 2027-01-04"."""
+    parts = text.split()
+    return parts[-1] if len(parts) == 2 and parts[0].isalpha() else text
+
+
+def _differs(a: Any, b: Any, kind: str) -> bool:
+    """Two sort values the partner surely orders apart: numbers by value, and
+    times by their day, since a date and a time on that day may be a tie."""
+    if kind == "amount":
+        na, nb = _num(a), _num(b)
+        return na is not None and nb is not None and na != nb
+    day_a = _ISO_DATE.search(a)
+    day_b = _ISO_DATE.search(b) if isinstance(b, str) else None
+    return day_a is not None and day_b is not None and day_a.group() != day_b.group()
 
 
 def _scope(result: Mapping[str, Any] | None) -> tuple[str | None, Any]:
