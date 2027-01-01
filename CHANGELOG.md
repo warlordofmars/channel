@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.3.1 — 2027-01-01
+
+Closes a gap in the partner-ask answer check. It accepted claims about
+rows an answer doesn't cite, which can be false of rows the model never
+read:
+
+- ranges, peaks and bounds;
+- "the rest" and "the only";
+- descriptions of the rows as a whole.
+
+It also makes a refused answer's second try more likely to land. On the
+24-question test set, no round has given a wrong answer.
+
+### Changed
+
+- **A cutoff the question sets may be said back in one fixed wording.**
+  - The wording is "225 days have kwh more than 20.", citing only the
+    total of a read filtered by that limit alone.
+  - Any other repeat of the number is refused with a new reason,
+    `cutoff_form`. Its reason gives the wording: the comparison in
+    words, never a symbol, and nothing after the limit, not even a unit.
+  - Free wording was tried twice, and let false claims through each
+    time (#686, #687, #690, #691, #692).
+- **A refused answer's retry names the statements that passed**, by
+  position only. It says the model may send just those, unchanged, if
+  they answer the question on their own. Code never drops a statement
+  itself (#689, #690).
+- **The prompt asks for only what the question asks, and never a
+  worked-out number.** That rules out added counts and remarks, and
+  differences, sums, conversions or counts of the rows listed. Both
+  sank right answers in the test rounds (#689, #690, #691, #692).
+
+### Fixed
+
+- **The answer check refuses claims about rows a statement doesn't
+  cite** (#693, #695). It leans toward refusing:
+  - A bound is the highest or lowest value said another way, so it
+    needs a cited cell from the first row of a read sorted that way, as
+    order words do. Bound words include "peaked at", "up to", "as low
+    as", "3 or more", "leads", and any superlative ending in "est".
+  - A range needs such a read each way. That covers a range word, and
+    two numbers, dates or times joined across rows, units included
+    ("from 3 to 6.5", "3 kWh to 6.5 kWh").
+  - "The rest", "the only", remaining, other and the like need a
+    filtered total of 0, as "all" does.
+  - Numbers, dates or times from several rows of one column need each
+    row named by another cited cell of its own (`rows_unnamed`, a new
+    reason).
+  - What rows mostly, usually or on average are, trends, patterns,
+    rates and rough amounts are refused outright
+    (`summary_unsupported`, a new reason).
+
+  An outside review and two automated security reviews tested the
+  rules. The gaps word rules can't reach are recorded in the check's
+  docstring: generic plurals, comparison bounds, and a wrong link
+  between two correct facts. Code-written counts are the planned fix
+  for them (#694).
+
+### Meta
+
+- The v0.3.0 release was merged back into `development` (#688).
+
 ## v0.3.0 — 2027-01-01
 
 Makes the partner-ask answer check refuse far fewer right answers, and
