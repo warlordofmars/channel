@@ -4716,3 +4716,9 @@ def test_a_statement_whose_reasons_were_cut_by_the_cap_never_counts_as_passed() 
     assert len(result.reasons) == ac.MAX_REASONS
     assert 7 not in {reason.statement for reason in result.reasons}
     assert result.passed == (8,)
+
+
+def test_the_cutoff_form_reason_says_nothing_follows_the_limit() -> None:
+    # Diagnostic round 1 on bfdb82a: the retry wrote the form, then a unit after the limit.
+    message = Reason("cutoff_form", 1, None).message
+    assert "nothing after the limit but a full stop, not even a unit" in message

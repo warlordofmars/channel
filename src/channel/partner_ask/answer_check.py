@@ -1143,8 +1143,9 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
         "cutoff_form": (
             "repeats a limit the person's question sets, and no fact lists it. The only "
             "wording allowed for it is: <total> <row word> have <column> <comparison> "
-            "<limit>, exactly, citing only the total of a read filtered by that limit "
-            "alone. Write the comparison in words, never a symbol: one of "
+            "<limit>, exactly, with nothing after the limit but a full stop, not even a "
+            "unit, citing only the total of a read filtered by that limit alone. Write the "
+            "comparison in words, never a symbol: one of "
             + ", ".join(CUTOFF_WORDS)
             + ", meaning what the question's comparison means. For a total of 0, start "
             "with No."

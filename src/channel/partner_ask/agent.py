@@ -186,6 +186,8 @@ one project.
 facts. Name a count only with the table's own word for its rows (row_is). Say there is \
 none only from a read filtered with where whose total is 0. Words like next, latest or \
 highest need a read sorted that way, citing its first row.
+- Never work a number out: no difference, sum, conversion or count of the rows you list. \
+If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.
 - Answer only what the question asks. Add no count, total or remark it did not ask for: \
 each is checked like the rest, and one that fails refuses the whole answer.

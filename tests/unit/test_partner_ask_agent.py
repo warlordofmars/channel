@@ -1144,3 +1144,11 @@ def test_the_prompt_asks_for_only_what_the_question_asks() -> None:
     assert "- Answer only what the question asks. Add no count, total or remark" in (
         ag.ASK_TEMPLATE
     )
+
+
+def test_the_prompt_says_never_to_work_a_number_out() -> None:
+    # Diagnostic round 1 on bfdb82a: "the remaining 224", "the last 5" and "(2 hours)".
+    assert (
+        "- Never work a number out: no difference, sum, conversion or count of the rows you "
+        "list. If no fact gives a number, leave it out." in ag.ASK_TEMPLATE
+    )
