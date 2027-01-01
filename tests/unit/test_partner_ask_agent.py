@@ -1002,8 +1002,10 @@ async def test_the_retry_gets_only_the_turns_left(ask: Any) -> None:
 
 def test_the_prompt_says_how_to_answer_a_long_list() -> None:
     assert "1 to 8 statements" in ag.ASK_TEMPLATE
-    assert "give the count and the few rows that matter" in ag.ASK_TEMPLATE
-    assert "at most 8" in tl.CUT_OFF and "give the count and the few rows that matter" in tl.CUT_OFF
+    # Diagnostic round 3 on 4b2cfeb: "the few rows" read as 25 of them.
+    long_list = "give the count as a count statement and at most five rows that matter"
+    assert long_list in ag.ASK_TEMPLATE
+    assert "at most 8" in tl.CUT_OFF and long_list in tl.CUT_OFF
 
 
 # --- one retry of a model turn whose stream failed on Bedrock's side ------------------------
