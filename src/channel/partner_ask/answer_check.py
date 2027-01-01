@@ -73,8 +73,49 @@ How the text is read:
   ("half", "thousands"), a date, a month or a weekday, and nothing is
   taken from ``about`` or a description. A column of a read the statement
   does not cite lists nothing.
+- **Code writes every count (#694).** A count, or a claim that there are
+  none, is a count statement: ``{"count": {"read": "rN"}, "project": ...}``,
+  with ``"key"`` for one entry of a ``count_by`` read, and no text or facts.
+  Channel checks it rests on a ``rows`` read this question made (the
+  ``_cite`` rules a fact meets), then writes the sentence from that read's
+  own arguments: its total or the entry's rows, the table's ``row_is``
+  word, and every ``where`` filter, the ``text`` search and the counted
+  key, joined with "and" ("2 reviews have status open.", "225 days have
+  kwh more than 20.", 'No reviews have status "closed".'). A text search
+  is written as what it checks: 'holds every word of "fix login"'. "At
+  least" leads when the read has any ``not_compared``; a zero then, over a
+  filtered column in ``empty_columns``, with an ``empty_columns`` it can't
+  read, or under a ``!=`` filter (rows with nothing there are left to the
+  partner), is ``count_unsure``. A zero from a text search keeps the humble
+  form ('I found no review that says "x".'). A count statement with no
+  declared project is read as about the project an earlier statement
+  declared, as a pronoun would carry it.
+  Nothing the model or the partner chose may add a claim to the sentence:
+  every text value and the search are quoted, written exactly as compared
+  (no spacing tidied away), and one holding a quote mark (or a letter that
+  looks like one, or two apostrophes) or a sentence break, or over
+  MAX_FILTER_VALUE_CHARS, is refused; a filtered column must be one the
+  read's answer bears out and a plain name; the row words must be plain
+  nouns (one to three words of letters, none of ROW_WORD_STOPS or a
+  number word); arguments in a shape §4.2 doesn't have are refused rather
+  than dropped; booleans are never compared. The sentence
+  must also pass the rules a model's text must (length and allowlist on
+  it, web address and markup on its NFKC copy), or it is
+  ``count_unwritable``; the project
+  rules then apply to it as to any statement. So a wrong filter shows in
+  the answer instead of hiding behind good wording. A text statement that
+  cites a ``total`` or a ``count`` fact, or says a count in words
+  (COUNT_PHRASES: "several", "a few", "many", ...), or puts a number or a
+  word of COUNTING_BEFORE_ROWS ("some", "the one") within two words before
+  a table's row word, wherever that number came from, is ``count_in_text``.
+  A count word inside the written text of a cited value is that value's.
+  The rules below that rest on a cited total (counts, "at least", none,
+  the word-search form, the cutoff form, project totals) still run on a
+  text statement, for defense in depth, but it is refused either way.
 - **A cutoff the person's own question sets may be said back, in one
-  fixed wording only.** The wording is "<total> <row word> have <column>
+  fixed wording only.** (Since #694 a text statement citing a total is
+  refused whatever its wording, and a count statement writes this form
+  from the filter itself.) The wording is "<total> <row word> have <column>
   <comparison> <limit>", case ignored, with an optional "At least" before
   it and "No" (or "0") for a total of 0: "225 days have kwh more than 20."
   It passes only when all of these hold:
@@ -110,8 +151,9 @@ How the text is read:
   "Only" opening a sentence) and any cited total or count of 0 all need a
   total of 0 from a read filtered by a column, with nothing uncompared and
   no empty column. The honest way to say "every review is open" is "No
-  review is closed", citing a total of 0 from a read filtered on status =
-  closed.
+  review is closed", from a read filtered on status = closed whose total
+  is 0. Since #694 a text statement can't cite that total, so these words
+  are always refused in text: a count statement on that read says it.
 - **Bounds and ranges are order claims.** A bound every row keeps to, or
   a word for the highest or lowest ("peaked at", "up to", "as low as", "3
   or more", "and lower", "leads", any superlative ending in "est") is the
@@ -183,9 +225,10 @@ How the text is read:
 Known gaps, left to CH-6's test set:
 
 - a wrong link between two correct facts, and advice phrased as fact:
-  "3 reviews are open" citing the total of a read that never filtered on
-  status, or "Scores are rising" citing a row whose trend column says
-  rising, or a range's ends taken from two columns of one row;
+  "Scores are rising" citing a row whose trend column says rising, or a
+  range's ends taken from two columns of one row ("3 reviews are open"
+  from a read that never filtered on status is closed by #694: a count is
+  written from the read's own filters);
 - a claim about many rows with none of Channel's words for one. Two
   reviews of the claim-word lists (after diagnostic round 1 on bfdb82a)
   closed many wordings each time and found more, the pattern the cutoff
@@ -212,7 +255,6 @@ Known gaps, left to CH-6's test set:
 - negation by paraphrase: a bare "isn't" or "aren't" negates a cell, and is
   not read as a claim of none;
 - "none" scoped by another filter than the one the statement names;
-- vague amounts: "a few", "several" and "many" are allowed;
 - order words too common to scan: first, last, top;
 - "may" and "march" with no number beside them, and lower-case roman
   numerals;
@@ -242,9 +284,10 @@ Known right answers refused, by design:
   value of any kind is ever listed, since the model chose it, so "225 days
   used more than 20 kWh" (filtered on ``kwh > 20``) and "There are no
   orders from Zed Quill" (filtered on that customer) are both refused. A
-  cutoff the person's question sets may be said back only in the one
-  fixed wording above ("225 days have kwh more than 20."). Otherwise say
-  the number from a value the statement cites, or leave it out;
+  cutoff the person's question sets is said back by a count statement,
+  which writes it from the filter ("225 days have kwh more than 20.").
+  Otherwise say the number from a value the statement cites, or leave it
+  out;
 - "none of the other orders" and "none of the closed orders": only one
   word may stand between "none of" and the rows it names;
 - "the other review, Update docs" and "the rest score 3" refer to a cited
@@ -302,6 +345,9 @@ REASON_CODES = (
     "unlisted_quote",
     "count_noun",
     "at_least",
+    "count_in_text",
+    "count_unsure",
+    "count_unwritable",
     "none_unsupported",
     "word_search_none",
     "superlative_unsupported",
@@ -867,6 +913,54 @@ SUMMARY_WORDS = (
 SUMMARY_LOWER_CASE = ("rose",)
 # A rough amount: one of these right before a number, in digits or in words.
 ROUGH_WORDS = ("about", "around", "close to", "some", "near", "nearly", "almost", "approx")
+# Channel owns this list: a count said in words. Only a count statement may
+# give a count (#694), so a text statement saying one is refused.
+COUNT_PHRASES = (
+    "a couple",
+    "a few",
+    "several",
+    "many",
+    "a handful",
+    "handful of",
+    "dozens",
+    "numerous",
+    "multiple",
+    "a number of",
+    "a lot of",
+    "lots of",
+    "plenty of",
+    "a bunch of",
+    "few",
+    "countless",
+    "various",
+    "myriad",
+    "innumerable",
+    "tons of",
+    "loads of",
+    "heaps of",
+    "bunches of",
+    "number of",
+    "numbers of",
+    "slew of",
+    "host of",
+    "ton of",
+    "multitude of",
+    "plethora of",
+    "great deal of",
+    "plenty",
+    "hardly any",
+    "scarcely any",
+    "barely any",
+    "a lone",
+    "a single",
+    "the lone",
+    "the single",
+    "another",
+)
+# Channel owns this list: words that give a count when the table's row word
+# follows within two words ("some reviews", "the one open review"), as any
+# number does.
+COUNTING_BEFORE_ROWS = ("one", "lone", "single", "some", "few", "another", "both")
 # Channel owns this list: phrases that hold a word of the lists above and
 # claim nothing of the rows ("up to date").
 CLAIM_WORD_EXCEPTIONS = ("up to date", "dropped off", "drop off", "drops off", "as per")
@@ -1343,6 +1437,7 @@ def _hyphened_any_of(phrases: Sequence[str], after: str = _WORD_AFTER) -> re.Pat
 
 
 _OTHER_ROWS = _hyphened_any_of(OTHER_ROWS_WORDS)
+_COUNT_PHRASES = _hyphened_any_of(COUNT_PHRASES)
 # "Only" opening a sentence ("Only Fix login is open.").
 _ONLY_FIRST = re.compile(r"(?:^|[.!?;:]\s+)(only)" + _WORD_AFTER, re.IGNORECASE)
 _ASCENDING_BOUND = _hyphened_any_of(ASCENDING_BOUND_WORDS)
@@ -1594,6 +1689,22 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "zero and none too) is followed, within two words, by the table's own word for "
             "its rows. A count may only be named for what the table's rows are."
         ),
+        "count_in_text": (
+            "cites a total or a count, or says a count in words. Only a count statement may "
+            'give one: send {"count": {"read": "rN"}}, with "key" for one entry of a count_by '
+            "read, and code writes the sentence from that read's own filters. Filter the "
+            "read to exactly what the question asks."
+        ),
+        "count_unsure": (
+            "counts no rows from a read that could not compare every row, or that filtered "
+            "on a column no row holds anything in, so it can't say there are none. Read again "
+            "with a filter every row can be compared on."
+        ),
+        "count_unwritable": (
+            "can't be written as a sentence: its read's filters are too long or hold text an "
+            "answer may not, or its table has no usable word for its rows. Read again with "
+            "fewer or plainer filters."
+        ),
         "at_least": (
             "is a count from a read that could not compare every row. Put the words at least "
             "right before the number."
@@ -1716,12 +1827,19 @@ def _check(
     statements: list[Statement] = []
     inherited: str | None = None  # the project an earlier statement declared
     for position, raw_statement in enumerate(raw, start=1):
-        statement, shape = _parse_statement(raw_statement, position)
-        if statement is None:
-            reasons.extend(shape)
-            continue
-        statements.append(statement)
-        reasons.extend(_StatementCheck(statement, position, context, inherited).run())
+        if isinstance(raw_statement, Mapping) and "count" in raw_statement:
+            statement, found = _count_statement(raw_statement, position, context, inherited)
+            reasons.extend(found)
+            if statement is None:
+                continue
+            statements.append(statement)
+        else:
+            statement, shape = _parse_statement(raw_statement, position)
+            if statement is None:
+                reasons.extend(shape)
+                continue
+            statements.append(statement)
+            reasons.extend(_StatementCheck(statement, position, context, inherited).run())
         if statement.project is not None:
             inherited = statement.project
     # Before the cap, so a statement whose reasons were all cut never counts as passed.
@@ -2690,6 +2808,278 @@ def _count_entry(result: Mapping[str, Any], key: Any) -> Mapping[str, Any] | Non
     return None
 
 
+# --- count statements (#694) ---------------------------------------------------------
+
+_NO_KEY: Any = object()  # a count statement with no ``key``: the read's total
+_COUNT_STATEMENT_FIELDS = frozenset({"count", "project"})
+_COUNT_FIELDS = frozenset({"read", "key"})
+_NUMBER_OPS = {"<": "less than", "<=": "at most", ">": "more than", ">=": "at least"}
+# What the model or the partner chose goes into a code-written sentence only
+# as a quoted value or a plain name, never as a sentence of its own: no quote
+# mark, no sentence break (., !, ?, ; or : before a space or the end), and a
+# length cap. Anything else makes the count unwritable.
+MAX_FILTER_VALUE_CHARS = 80
+MAX_NAME_CHARS = 40
+_BREAKS_OUT = re.compile("[\"\u201c\u201d\u02b9-\u02bf\u02ee]|''|[.!?;:](?:\\s|$)")
+_PLAIN_NAME = re.compile(r"[^\W_][\w'\- ]*")
+_TEXT_OPS = {"<": "before", "<=": "on or before", ">": "after", ">=": "on or after"}
+
+
+def _parse_count(raw: Mapping[str, Any]) -> tuple[str, Any, str | None] | None:
+    """A count statement's read, key (or _NO_KEY) and project, or None when its
+    shape is wrong: ``count`` and ``project`` only, and ``count`` holds a read
+    id and at most a key a counts entry can have."""
+    count, project = raw.get("count"), raw.get("project", 0)
+    if set(raw) != _COUNT_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+        return None
+    if not isinstance(count, Mapping) or not set(count) <= _COUNT_FIELDS:
+        return None
+    read = count.get("read")
+    if not (isinstance(read, str) and _READ_ID.fullmatch(read)):
+        return None
+    key = count.get("key", _NO_KEY)
+    if key is not _NO_KEY and not (
+        key is None or isinstance(key, (str, bool)) or _num(key) is not None
+    ):
+        return None
+    return read, key, project
+
+
+def _count_statement(
+    raw: Mapping[str, Any], position: int, context: _Context, inherited: str | None
+) -> tuple[Statement | None, list[Reason]]:
+    """Check a count statement and write its sentence from its read (#694).
+
+    It rests on one fact Channel makes from the read itself: the read's
+    ``total``, or the ``rows`` of the counts entry its key names. The
+    sentence is written from the read's own filters, so it says exactly what
+    the read counted. It must pass the text rules a model's text must.
+    """
+    parsed = _parse_count(raw)
+    if parsed is None:
+        return None, [Reason("shape", position, None)]
+    read_id, key, project = parsed
+    read = context.reads.get(read_id)
+    result = read.result if read is not None and isinstance(read.result, Mapping) else None
+    if key is _NO_KEY:
+        stored = _num(result.get("total")) if result is not None else None
+        fact = Fact(read_id, "total", int(stored) if stored is not None else -1)
+    else:
+        entry = _count_entry(result, key) if result is not None else None
+        stored = _num(entry.get("rows")) if entry is not None else None
+        fact = Fact(read_id, "count", int(stored) if stored is not None else -1, key=key)
+    cite = _cite(fact, 1, context)
+    if cite.problem is not None:
+        return None, [Reason(cite.problem, position, None)]
+    assert cite.result is not None  # a cite with no problem has its read's result
+    text, code = _count_text(cite.args, cite.result, fact)
+    if code is not None:
+        return None, [Reason(code, position, None)]
+    statement = Statement(text=text, project=project, facts=(fact,))
+    check = _StatementCheck(statement, position, context, inherited)
+    check.counted = True
+    check._projects()
+    return (statement if not check.reasons else None), check.reasons
+
+
+def _count_text(
+    args: Mapping[str, Any], result: Mapping[str, Any], fact: Fact
+) -> tuple[str, str | None]:
+    """The sentence a count statement says, or a reason code when it can't be said."""
+    number = int(fact.value)
+    raw_where, search = args.get("where"), args.get("text")
+    # Arguments in a shape §4.2 doesn't have can't be said: fail closed.
+    if (
+        number < 0
+        or (
+            raw_where is not None
+            and not (
+                isinstance(raw_where, (list, tuple))
+                and all(isinstance(where, Mapping) for where in raw_where)
+            )
+        )
+        or (search is not None and not isinstance(search, str))
+    ):
+        return "", "count_unwritable"
+    filters = [where for where in raw_where or ()]
+    if fact.kind == "count":
+        filters.append({"field": args.get("count_by"), "op": "=", "value": fact.key})
+    # Any not_compared at all, as the text path reads it (_truthy).
+    at_least = _truthy(result.get("not_compared"))
+    if number == 0:
+        empty = result.get("empty_columns")
+        empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
+        unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
+        filtered = {where.get("field") for where in filters}
+        # "!=" over rows with nothing in the column is left to the partner:
+        # a zero under it can't say every row is so.
+        negated = any(
+            where.get("op") == "!=" and where.get("value") is not None for where in filters
+        )
+        if at_least or unreadable or negated or any(name in filtered for name in empty_names):
+            return "", "count_unsure"
+    # Only a column the read's answer bears out is named (see _column_names):
+    # the model chose the arguments, and a made-up column is no column.
+    columns = set(_column_names(args, result))
+    if any(where.get("field") not in columns for where in filters):
+        return "", "count_unwritable"
+    row_is = result.get("row_is")
+    one = row_is.get("one") if isinstance(row_is, Mapping) else None
+    many = row_is.get("many") if isinstance(row_is, Mapping) else None
+    words = [" ".join(word.split()) if isinstance(word, str) else "" for word in (one, many)]
+    if not all(_plain_noun(word) for word in words):
+        return "", "count_unwritable"
+    if isinstance(search, str) and search.strip():
+        quoted = _quoted(search)
+        if quoted is None:
+            return "", "count_unwritable"
+    else:
+        quoted = None
+    text = _count_sentence(number, words[0], words[1], quoted, filters, at_least)
+    if text is None or len(text) > MAX_TEXT_CHARS or _outside_allowlist(text):
+        return "", "count_unwritable"
+    # The web and markup rules read the NFKC copy, as they do for a model's text.
+    checked = _dashes(_nfkc(text))
+    if _WEB.search(checked) or _MARKUP.search(checked):
+        return "", "count_unwritable"
+    return text, None
+
+
+def _count_sentence(
+    number: int,
+    one: str,
+    many: str,
+    search: str | None,
+    filters: list[Mapping[str, Any]],
+    at_least: bool,
+) -> str | None:
+    """The count in words: "2 reviews have status open.", "No reviews ...",
+    'I found no review that says "x".', or None for a filter it can't say."""
+    humble = number == 0 and search is not None
+    plural = number != 1 and not humble
+    conditions = [_filter_words(where, plural) for where in filters]
+    if any(condition is None for condition in conditions):
+        return None
+    said = [condition for condition in conditions if condition is not None]
+    if humble:
+        rest = "".join(f" and {condition}" for condition in said)
+        return f"I found no {one} that says {search}{rest}."
+    if search is not None:
+        said.insert(0, f"{'hold' if plural else 'holds'} every word of {search}")
+    word = many if plural else one
+    if not said:
+        if number == 0:
+            return f"There are no {many}."
+        verb = "are" if plural else "is"
+        return f"There {verb} {'at least ' if at_least else ''}{number} {word}."
+    subject = "No" if number == 0 else f"{'At least ' if at_least else ''}{number}"
+    return f"{subject} {word} {' and '.join(said)}."
+
+
+def _filter_words(where: Mapping[str, Any], plural: bool) -> str | None:
+    """One filter as words ("have status open"), or None when it can't be said."""
+    # The field is a column the read bears out (checked before), so a text.
+    field, op, value = str(where.get("field")), where.get("op"), where.get("value")
+    name = " ".join(re.sub(r"[_.]+", " ", field).split())
+    if not (len(name) <= MAX_NAME_CHARS and _PLAIN_NAME.fullmatch(name)):
+        return None
+    have = "have" if plural else "has"
+    if op in ("=", "!=") and value is None:
+        return f"{have} {'nothing' if op == '=' else 'something'} in {name}"
+    if op == "in":
+        if not (isinstance(value, (list, tuple)) and value):
+            return None
+        # Nothing last, so the list reads "a, b or nothing".
+        ordered = [item for item in value if item is not None] + [
+            item for item in value if item is None
+        ]
+        words = [_value_words(item) for item in ordered]
+        if any(word is None for word in words):
+            return None
+        listed = [word for word in words if word is not None]
+        joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} or {listed[-1]}"
+        return f"{have} {name} {joined}"
+    # §4.2: null only with =, != or inside in; a comparison with it says nothing.
+    written = _value_words(value) if value is not None else None
+    if written is None:
+        return None
+    if op == "=":
+        return f"{have} {name} {written}"
+    if op == "!=":
+        return f"{'do' if plural else 'does'} not have {name} {written}"
+    if op == "contains":
+        return f"{have} {name} containing {written}"
+    if op in _NUMBER_OPS and not isinstance(value, bool):
+        words_for = _NUMBER_OPS if _num(value) is not None else _TEXT_OPS
+        return f"{have} {name} {words_for[op]} {written}"
+    return None
+
+
+def _value_words(value: Any) -> str | None:
+    """A filter value as the sentence writes it; None for one it can't write."""
+    if value is None:
+        return "nothing"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    number = _num(value)
+    if number is not None:
+        return "0" if number == 0 else format(number.normalize(), "f")
+    if isinstance(value, str) and value.strip():
+        return _quoted(value)
+    return None
+
+
+# Channel owns this list: words a table's row word may not hold, since the
+# sentence would read them as a claim ("no reviews", "reviews that are open").
+ROW_WORD_STOPS = (
+    "no",
+    "not",
+    "none",
+    "zero",
+    "all",
+    "every",
+    "each",
+    "any",
+    "both",
+    "only",
+    "that",
+    "which",
+    "who",
+    "whose",
+    "are",
+    "is",
+    "were",
+    "was",
+    "have",
+    "has",
+    "do",
+    "does",
+    "and",
+    "or",
+)
+_ROW_WORD = re.compile(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,2}")
+
+
+def _plain_noun(word: str) -> bool:
+    """A row word a count sentence may say: one to three words of letters
+    (spaces or hyphens between), no word of ROW_WORD_STOPS or NUMBER_WORDS."""
+    if len(word) > MAX_NAME_CHARS or not _ROW_WORD.fullmatch(word):
+        return False
+    parts = re.split(r"[ -]", word.casefold())
+    return not any(part in ROW_WORD_STOPS or part in NUMBER_WORDS for part in parts)
+
+
+def _quoted(text: str) -> str | None:
+    """A text the model or the partner chose, quoted, or None when it could
+    break out of its quotes, read as a sentence of its own, or run long."""
+    # Only a value written exactly as it is compared: no spacing to tidy away.
+    if text != " ".join(text.split()) or len(text) > MAX_FILTER_VALUE_CHARS:
+        return None
+    if _BREAKS_OUT.search(text):
+        return None
+    return f'"{text}"'
+
+
 # --- one statement -----------------------------------------------------------------
 
 
@@ -2703,6 +3093,9 @@ class _StatementCheck:
         self.position = position
         self.context = context
         self.inherited = inherited
+        # A count statement has no pronoun to carry a project by, and is read
+        # as about the project an earlier statement declared (#694).
+        self.counted = False
         self.reasons: list[Reason] = []
         # One copy of the text for every word and phrase rule: NFKC, with every
         # dash as "-". Positions below are positions in this copy.
@@ -2801,6 +3194,13 @@ class _StatementCheck:
         self._projects()
         if _OFFER.search(self.text):
             self.add("offer")
+        # Only a count statement may give a count (#694): one reason per
+        # cited total or count, or else one for a count in words.
+        counted = [cite for cite in self.cites if cite.fact.kind in ("total", "count")]
+        for cite in counted:
+            self.add("count_in_text", cite.position)
+        if not counted and (self._claimed(_COUNT_PHRASES) or self._counts_rows()):
+            self.add("count_in_text")
         return self.reasons
 
     # --- what the statement lists ---
@@ -3164,6 +3564,30 @@ class _StatementCheck:
                 return True
         return False
 
+    def _counts_rows(self) -> bool:
+        """A number, or a word of COUNTING_BEFORE_ROWS, with a table's row word
+        within the next two words ("3 reviews", "the one open review"): a count,
+        whatever fact the number came from. Row words of every read count."""
+        nouns = {
+            noun
+            for read in self.context.reads.values()
+            if isinstance(read.result, Mapping)
+            for many in (False, True)
+            if (noun := _row_noun(read.result, many))
+        }
+        tokens = _tokens(self.text)
+        for index, token in enumerate(tokens):
+            counting = token.text.casefold() in COUNTING_BEFORE_ROWS or (
+                _token_number(tokens, index) is not None
+            )
+            if (
+                counting
+                and not self._named(token.start, token.end)
+                and any(_noun_after(tokens, index, noun) for noun in nouns)
+            ):
+                return True
+        return False
+
     def _name_spans(self) -> list[tuple[int, int]]:
         """Where the text writes a cited value, a cited cell's column name (as
         written, or with "_", "-", "." and camel case as spaces), or a phrase
@@ -3450,7 +3874,7 @@ class _StatementCheck:
             self.add("unknown_project")
         # A statement that declares no project but says "it" or "they" after one
         # that did is about that project, for the scope rules.
-        carried = self.inherited if _PRONOUN.search(self.text) else None
+        carried = self.inherited if self.counted or _PRONOUN.search(self.text) else None
         effective = declared if declared is not None else carried
         wrong = unfiltered = False
         for group in self._rows_groups():

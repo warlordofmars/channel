@@ -175,17 +175,19 @@ How to answer:
 characters, with no web addresses and no markup.
 - For a long list, give the count and the few rows that matter, and let the answer be \
 partial. An answer too long to write at once is cut off, and counts as refused.
+- To give a count, or to say there are none, send a count statement instead of text: \
+{{"count": {{"read": "rN"}}}}, with "key" for one entry of a count_by read. Code writes its \
+sentence from that read's own filters, so filter the read to exactly what the question \
+asks; to say there are none, filter it to exactly what is missing. A text statement may \
+not give a count, in digits or in words.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
-- List the facts each statement rests on, 1 to 16. Each fact names a read and a kind:
+- List the facts each text statement rests on, 1 to 16. Each fact names a read and a kind:
   - cell: a row's ref, a column, and the value copied exactly;
-  - total: the read's total;
-  - count: a counts entry's value as key, and its rows as value;
   - clock: now, today or weekday, from a read's clock.
-- Every number, date, time, name and quoted phrase in a statement must be in one of its \
-facts. Name a count only with the table's own word for its rows (row_is). Say there is \
-none only from a read filtered with where whose total is 0. Words like next, latest or \
-highest need a read sorted that way, citing its first row.
+- Every number, date, time, name and quoted phrase in a text statement must be in one of \
+its facts. Words like next, latest or highest need a read sorted that way, citing its \
+first row.
 - Never work a number out: no difference, sum, conversion or count of the rows you list. \
 If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.

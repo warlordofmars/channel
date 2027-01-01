@@ -778,12 +778,13 @@ OPEN_ITEMS = {
 }
 
 
-def _open_count_model(text: str = "6 items are open.") -> ScriptedModel:
-    statement = {
-        "text": text,
-        "project": "project-a",
-        "facts": [{"read": "r2", "kind": "total", "value": 6}],
-    }
+# A count statement: code writes its sentence from the read's own filter (#694).
+OPEN_COUNT = {"count": {"read": "r2"}, "project": "project-a"}
+OPEN_COUNT_TEXT = '6 items have status "open".'
+
+
+def _open_count_model() -> ScriptedModel:
+    statement = OPEN_COUNT
     return ScriptedModel(
         [call("map", station="station-a")],
         [call("rows", **OPEN_ITEMS)],
@@ -792,13 +793,13 @@ def _open_count_model(text: str = "6 items are open.") -> ScriptedModel:
 
 
 def _refused_then_open_model() -> ScriptedModel:
-    """Says 7 where the read's total is 6, is refused, then says 6."""
+    """Says 7 in its own words, is refused, then sends the count statement."""
     wrong = {
         "text": "7 items are open.",
         "project": "project-a",
         "facts": [{"read": "r2", "kind": "total", "value": 6}],
     }
-    right = {**wrong, "text": "6 items are open."}
+    right = OPEN_COUNT
     return ScriptedModel(
         [call("map", station="station-a")],
         [call("rows", **OPEN_ITEMS)],
@@ -882,7 +883,7 @@ async def test_the_stand_in_runs_the_real_app_and_measures_what_the_partner_sees
     answered, refused = report.runs
     assert (answered.outcome, answered.grade, answered.status) == ("answer", "right", 200)
     assert answered.question == "How many work items are open?"
-    assert answered.statements[0]["text"] == "6 items are open."
+    assert answered.statements[0]["text"] == OPEN_COUNT_TEXT
     assert answered.statements[0]["sources"][0]["dataset"] == "table-a"
     assert answered.first_step_ms is not None and answered.end_ms is not None
     assert answered.first_step_ms <= answered.end_ms <= answered.total_ms
@@ -938,7 +939,7 @@ async def test_the_first_pass_stops_early_once_the_result_falls_short(
     # An answer the check passes but the set forbids: a wrong run in round 1 can
     # never pass the mark, so round 2 never runs.
     body = json.loads(json.dumps(MINI_SET))
-    body["questions"][0]["expect"]["must_not"] = ["items are open"]
+    body["questions"][0]["expect"]["must_not"] = ['status "open"']
     models.extend([_open_count_model(), _no_answer_model()])
     reason, report = await _stand_in_eval(
         tmp_path, _write_set(tmp_path, body, "forbidding.json"), roots, repeat=2
@@ -1315,7 +1316,7 @@ async def test_the_local_target_asks_channels_app_with_a_minted_pass(
     assert reason == "done"
     answered, refused = report.runs
     assert (answered.outcome, answered.grade, answered.tokens_in) == ("answer", "right", 300)
-    assert answered.statements[0]["text"] == "6 items are open."
+    assert answered.statements[0]["text"] == OPEN_COUNT_TEXT
     assert (refused.outcome, refused.grade) == ("not_supported", "right")
     assert len(start.mint.passes) == 2
     endpoints = [c.endpoint for c in start.fake.calls]
@@ -1328,7 +1329,7 @@ async def test_the_local_target_asks_channels_app_with_a_minted_pass(
         assert secret not in printed.out and secret not in printed.err
         assert secret not in written
     # A local question and answer stay in the report: the terminal gets positions.
-    assert "6 items are open." not in printed.out
+    assert OPEN_COUNT_TEXT not in printed.out
     assert "How many work items are open?" not in printed.out and "l1" not in printed.out
     assert "#1" in printed.out
 
@@ -1604,7 +1605,7 @@ def test_summarize_uses_corrected_grades(
     assert ev.main(["--summarize", str(report.path)], roots=roots) == 0
     printed = capsys.readouterr().out
     assert "Verdict: incomplete" in printed
-    assert "6 items are open." not in printed  # a local answer never reaches the terminal
+    assert OPEN_COUNT_TEXT not in printed  # a local answer never reaches the terminal
     # Local questions are labelled by position, never by the file's own ids.
     assert any(line.startswith("#1 ") for line in printed.splitlines())
     assert not any(line.startswith("l1") for line in printed.splitlines())
@@ -1709,17 +1710,17 @@ async def test_refused_codes_and_the_stop_reach_the_report_the_sheet_and_the_con
     _, report = await _stand_in_eval(tmp_path, mini_path, roots, out=lines.append)
     twice, none = report.runs
     assert twice.outcome == "not_supported"
-    assert twice.refused == "unlisted_number+count_noun/shape"
+    assert twice.refused == "unlisted_number+count_noun+count_in_text/shape"
     assert twice.stop == "no_answer_passed_the_check"
     saved = json.loads(report.path.read_text())["runs"]
     assert (saved[0]["refused"], saved[0]["stop"]) == (twice.refused, twice.stop)
     sheet = report.sheet_path.read_text()
-    assert "refused unlisted_number+count_noun/shape" in sheet
+    assert "refused unlisted_number+count_noun+count_in_text/shape" in sheet
     assert "stop no_answer_passed_the_check" in sheet
     assert "stop no_answer_was_submitted" in sheet
     (line,) = [line for line in lines if "open-count" in line]
     assert line.endswith(
-        "refused unlisted_number+count_noun/shape  stop no_answer_passed_the_check"
+        "refused unlisted_number+count_noun+count_in_text/shape  stop no_answer_passed_the_check"
     )
     (other,) = [line for line in lines if "no-answer" in line]
     assert "refused" not in other and other.endswith("stop no_answer_was_submitted")

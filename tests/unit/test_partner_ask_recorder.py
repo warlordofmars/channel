@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from channel.partner_ask import recorder as rec
-from channel.partner_ask.answer_check import Fact, RecordedRead, Statement
+from channel.partner_ask.answer_check import Fact, RecordedRead, Statement, check_answer
 from channel.partner_ask.errors import StreamStop
 from channel.partner_ask.read_client import ReadClient
 from tests.unit._partner_ask_script import (
@@ -538,3 +538,15 @@ async def test_arguments_json_cannot_carry_are_refused_before_any_step(
     outcome = await h.read("rows", args)
     assert outcome.refused == "value" and outcome.read is None
     assert h.steps == [] and h.partner.calls == []
+
+
+def test_a_count_statement_streams_its_written_sentence_with_the_read_as_its_source() -> None:
+    # #694: the check writes the sentence; the answer carries it with the read as source.
+    result = check_answer(
+        {"statements": [{"count": {"read": "r2"}, "project": None}]}, [ROWS_READ], (), None
+    )
+    assert result.ok, result.reasons
+    event = rec.answer_event(result.statements, (MAP, ROWS_READ))
+    [statement] = event["statements"]
+    assert statement["text"] == result.statements[0].text
+    assert statement["sources"] == [_rows_source()]
