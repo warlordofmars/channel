@@ -1048,7 +1048,8 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
         "superlative_unsupported": (
             "puts rows in an order (a word like next, latest, highest, best or most) without "
             "citing a cell in the first row of a read sorted by that column, in that "
-            "direction, with every row in order."
+            "direction, with every row in order. If the answer needs no order, leave that "
+            "word out."
         ),
         "relative_day": (
             "uses a time relative to today (today, tomorrow, this week, overdue and the like) "
