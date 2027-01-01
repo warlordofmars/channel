@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The partner ask agent (#662): builder, prompt seams, model choice and answerer.
 
 The answerer runs end to end through the real event stream, agent loop,
@@ -1137,3 +1137,10 @@ async def test_with_no_deadline_known_a_retry_is_allowed(no_pause: None) -> None
     other = ag.ServerErrorRetry(None)
     await other.after_model_call(again)
     assert again.retry is True and other.retries == 0
+
+
+def test_the_prompt_asks_for_only_what_the_question_asks() -> None:
+    # Scored round 1: right answers were refused for a count or a remark nobody asked for.
+    assert "- Answer only what the question asks. Add no count, total or remark" in (
+        ag.ASK_TEMPLATE
+    )

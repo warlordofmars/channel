@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The plain-code answer check for a partner-ask answer (#656).
 
 The model answers a partner-ask question only by calling ``submit_answer``
@@ -1100,11 +1100,18 @@ def _odd_characters(characters: tuple[int, ...]) -> str:
 
 @dataclass(frozen=True)
 class CheckResult:
-    """The check's verdict. ``statements`` holds the parsed statements when ``ok``."""
+    """The check's verdict. ``statements`` holds the parsed statements when ``ok``.
+
+    ``passed`` holds the 1-based positions of the statements that drew no
+    reason, worked out before the reasons are capped, and is empty when the
+    answer as a whole drew one. A refusal's retry names them (positions only),
+    and the model may send just those: code never drops a statement itself.
+    """
 
     ok: bool
     reasons: tuple[Reason, ...]
     statements: tuple[Statement, ...]
+    passed: tuple[int, ...] = ()
 
 
 # What a statement must be: the end of every shape sentence.
@@ -1137,7 +1144,10 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "repeats a limit the person's question sets, and no fact lists it. The only "
             "wording allowed for it is: <total> <row word> have <column> <comparison> "
             "<limit>, exactly, citing only the total of a read filtered by that limit "
-            "alone; for a total of 0, start with No."
+            "alone. Write the comparison in words, never a symbol: one of "
+            + ", ".join(CUTOFF_WORDS)
+            + ", meaning what the question's comparison means. For a total of 0, start "
+            "with No."
         ),
         "unlisted_date": "has a date, a time or a month that none of its facts lists.",
         "unlisted_name": (
@@ -1269,10 +1279,17 @@ def _check(
         reasons.extend(_StatementCheck(statement, position, context, inherited).run())
         if statement.project is not None:
             inherited = statement.project
+    # Before the cap, so a statement whose reasons were all cut never counts as passed.
+    refused = {reason.statement for reason in reasons}
+    passed = (
+        ()
+        if None in refused
+        else tuple(position for position in range(1, len(raw) + 1) if position not in refused)
+    )
     kept = list(dict.fromkeys(reasons))[:MAX_REASONS]  # dedupe, keeping first-seen order
     if kept:
-        return CheckResult(False, tuple(kept), ())
-    return CheckResult(True, (), tuple(statements))
+        return CheckResult(False, tuple(kept), (), passed)
+    return CheckResult(True, (), tuple(statements), passed)
 
 
 _TimeValue = tuple[int, int, int | None]  # hour, minute, second

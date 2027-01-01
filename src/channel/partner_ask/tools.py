@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The ask agent's three tools: ``map``, ``rows`` and ``submit_answer`` (#662).
 
 - **Channel's own wording** (ADR-0012 Decision 1). The tool names,
@@ -34,7 +34,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -273,6 +273,27 @@ CUT_OFF = (
 )
 
 
+def passed_text(positions: Sequence[int]) -> str:
+    """The retry's line naming the statements that passed, by position only,
+    or ``""`` when none did.
+
+    It leaves the choice to the model: code never drops a statement, since
+    the refused one may be a caveat the others need.
+    """
+    if not positions:
+        return ""
+    if len(positions) == 1:
+        return (
+            f"Statement {positions[0]} passed the check. If it answers the question on its "
+            "own, you may send just that statement, unchanged."
+        )
+    names = ", ".join(str(position) for position in positions[:-1])
+    return (
+        f"Statements {names} and {positions[-1]} passed the check. If they answer the "
+        "question on their own, you may send just those, unchanged."
+    )
+
+
 # --- refused tries, as codes ------------------------------------------------------------
 
 # A refused try's code when the model's reply was cut off at its output cap
@@ -412,7 +433,9 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.finish(tool_context)
         return _result(REFUSED_TWICE, ok=False)
     reasons = "\n".join(f"- {reason.message}" for reason in result.reasons)
-    return _result(f"{REFUSED_ONCE}\n{reasons}\n{TRY_AGAIN}", ok=False)
+    passed = passed_text(result.passed)
+    lines = [REFUSED_ONCE, reasons, *([passed] if passed else []), TRY_AGAIN]
+    return _result("\n".join(lines), ok=False)
 
 
 def _floored(args: dict[str, Any]) -> dict[str, Any]:
