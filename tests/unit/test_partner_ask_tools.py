@@ -23,6 +23,7 @@ from channel.partner_ask.recorder import ReadRecorder
 from channel.partner_ask.swap import Project
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    COUNT_TEXT,
     MCP_URL,
     PASS2,
     TOTAL_STATEMENT,
@@ -297,7 +298,7 @@ async def test_a_passing_answer_ends_the_turn_at_once() -> None:
     assert (status, text) == ("success", tl.PASSED)
     assert rig.session.passed is not None and rig.session.passed.ok
     assert [s.text for s in rig.session.passed.statements] == [
-        TOTAL_STATEMENT["text"],
+        COUNT_TEXT,
         CELL_STATEMENT["text"],
     ]
     assert rig.session.finished and rig.stopped
@@ -319,7 +320,7 @@ async def test_a_first_refusal_returns_the_reasons_and_allows_one_more_try() -> 
     rig.agent.cancel.assert_not_called()
     # It may read again, and then pass.
     await rig.run("rows", **ROWS)
-    fixed = {**TOTAL_STATEMENT, "facts": [{"read": "r3", "kind": "total", "value": 2}]}
+    fixed = {**TOTAL_STATEMENT, "count": {"read": "r3"}}
     assert (await rig.run("submit_answer", statements=[fixed]))[1] == tl.PASSED
     assert rig.session.tries == 2
 
@@ -359,7 +360,7 @@ async def test_no_try_after_the_question_ended() -> None:
 async def test_a_statement_may_not_cite_an_earlier_turn_or_a_read_never_made() -> None:
     rig = Rig()
     await _two_reads(rig)
-    forged = {**TOTAL_STATEMENT, "facts": [{"read": "r7", "kind": "total", "value": 2}]}
+    forged = {**TOTAL_STATEMENT, "count": {"read": "r7"}}
     status, text = await rig.run("submit_answer", statements=[forged])
     assert status == "error"
     assert text.startswith(tl.REFUSED_ONCE)
@@ -393,9 +394,10 @@ async def test_each_refused_try_keeps_its_codes_in_check_order() -> None:
     await _two_reads(rig)
     await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
     await rig.run("submit_answer", statements="not a list")
-    # "99 reviews" cites a total of 2: the check's order puts unlisted_number first.
-    assert rig.session.refusals == [("unlisted_number", "count_noun"), ("shape",)]
-    assert rig.session.refused_report() == "unlisted_number+count_noun/shape"
+    # "99 reviews" cites a total of 2: the check's order puts unlisted_number first,
+    # and a total in text is count_in_text (#694).
+    assert rig.session.refusals == [("unlisted_number", "count_noun", "count_in_text"), ("shape",)]
+    assert rig.session.refused_report() == "unlisted_number+count_noun+count_in_text/shape"
 
 
 async def test_a_passed_try_records_no_refusal() -> None:
@@ -426,12 +428,13 @@ def test_a_cut_off_after_the_question_ended_counts_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    ("question", "passes"),
-    [("Which reviews have a status over 5?", True), (None, False)],
+    ("question", "codes"),
+    [
+        ("Which reviews have a status over 5?", ("count_in_text",)),
+        (None, ("unlisted_number", "count_in_text")),
+    ],
 )
-async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
-    question: str | None, passes: bool
-) -> None:
+async def test_the_question_reaches_the_check(question: str | None, codes: tuple[str, ...]) -> None:
     rig = Rig()
     rig.session.question = question
     await rig.run("rows", **ROWS, where=[{"field": "status", "op": ">", "value": 5}])
@@ -440,9 +443,11 @@ async def test_a_cutoff_the_question_sets_passes_only_with_the_question(
         "project": "project-a",
         "facts": [{"read": "r1", "kind": "total", "value": 2}],
     }
-    status, text = await rig.run("submit_answer", statements=[statement])
-    assert (text == tl.PASSED) is passes
-    assert (status == "success") is passes
+    status, _ = await rig.run("submit_answer", statements=[statement])
+    # #694: a total in text is refused either way; only the question's cutoff
+    # lets the check read the 5 as the fixed wording rather than an unlisted number.
+    assert status == "error"
+    assert rig.session.refusals == [codes]
 
 
 # --- scored round 1: say which statements passed -----------------------------------------
@@ -479,3 +484,186 @@ def test_the_passed_text_names_positions_only_and_leaves_the_choice_to_the_model
         "you may send just those, unchanged."
     )
     assert tl.passed_text((1, 2, 4)).startswith("Statements 1, 2 and 4 passed the check.")
+
+
+def test_submit_answer_offers_count_statements_and_text_facts_of_cells_and_the_clock() -> None:
+    item = tl.SUBMIT_SCHEMA["properties"]["statements"]["items"]
+    assert item["required"] == ["project"]
+    assert item["properties"]["count"]["required"] == ["read"]
+    assert set(item["properties"]["count"]["properties"]) == {"read", "key"}
+    fact = item["properties"]["facts"]["items"]
+    assert fact["properties"]["kind"]["enum"] == ["cell", "clock"]
+    assert "key" not in fact["properties"]
+    assert '{"count": {"read": "rN"}}' in tl.SUBMIT_DESCRIPTION
+    # #707: nor may a text statement say that something is missing.
+    assert (
+        "A text statement may not say that something is not so or is missing, but may quote "
+        "a cited value whole." in tl.SUBMIT_DESCRIPTION
+    )
+
+
+def test_the_cut_off_text_gives_the_facts_budget() -> None:
+    assert "at most 8 short statements and 40 facts in all" in tl.CUT_OFF
+
+
+# --- #709: after a claim of none is refused, only counts may follow ----------------------
+# Scored round 1 on 193481f: "the data holds no cost or price" was refused as a claim
+# of none, and the retry dropped the "no" and said the data "holds a price column".
+
+NONE_STATEMENT: dict[str, Any] = {
+    "text": "It isn't closed.",
+    "project": "project-a",
+    "facts": [
+        {
+            "read": "r2",
+            "kind": "cell",
+            "row": "station-a/table-a/1",
+            "column": "status",
+            "value": "open",
+        }
+    ],
+}
+
+
+async def test_after_a_claim_of_none_is_refused_the_last_try_may_send_only_counts() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    assert status == "error"
+    assert text.startswith(tl.REFUSED_ONCE)
+    # The last words the model reads, in place of TRY_AGAIN.
+    assert text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert tl.TRY_AGAIN not in text
+    assert rig.session.counts_only
+    # A text statement, even one that passes on its own, is refused.
+    status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT])
+    assert (status, text) == ("error", tl.REFUSED_TWICE)
+    assert rig.session.refusals == [("none_unsupported",), ("text_after_none",)]
+    assert rig.session.passed is None and rig.session.finished
+
+
+async def test_after_a_claim_of_none_is_refused_a_count_statement_passes() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    assert (await rig.run("submit_answer", statements=[TOTAL_STATEMENT]))[1] == tl.PASSED
+    assert rig.session.passed is not None
+    assert [s.text for s in rig.session.passed.statements] == [COUNT_TEXT]
+
+
+async def test_after_a_claim_of_none_the_passed_text_is_not_offered() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT, NONE_STATEMENT])
+    assert status == "error"
+    assert tl.passed_text((1,)) not in text
+    assert text.endswith(f"\n{tl.COUNTS_ONLY}")
+
+
+async def test_other_refusals_still_allow_text_on_the_last_try() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
+    assert not rig.session.counts_only
+    assert (await rig.run("submit_answer", statements=[CELL_STATEMENT]))[1] == tl.PASSED
+
+
+def test_the_counts_only_text_says_what_the_last_try_may_send() -> None:
+    assert tl.COUNTS_ONLY == (
+        "Your answer said that something is not so or is missing, or said something of all "
+        "the rows or of rows it did not cite. So your last try may send only count or order "
+        "statements: no text statement, not even one that passed, and the reasons above "
+        "that ask you to change text no longer apply. You may first make the read one "
+        "needs, filtered with where to exactly what the question asks. If none answers the "
+        "question, stop instead."
+    )
+
+
+# Review of #709: the reason cap and a shape refusal must not hide a claim of none.
+
+
+async def _last_try_is_counts_only(first: list[dict[str, Any]]) -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=first)
+    assert status == "error" and text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert rig.session.counts_only
+    assert "none_unsupported" in rig.session.refusals[0]
+    assert await rig.run("submit_answer", statements=[CELL_STATEMENT]) == (
+        "error",
+        tl.REFUSED_TWICE,
+    )
+
+
+async def test_a_claim_of_none_past_the_reason_cap_still_shuts_out_text() -> None:
+    await _last_try_is_counts_only([UNSUPPORTED_STATEMENT] * 7 + [NONE_STATEMENT])
+
+
+async def test_a_claim_of_none_behind_many_fact_reasons_still_shuts_out_text() -> None:
+    fact = NONE_STATEMENT["facts"][0]
+    facts = [{**fact, "value": f"x{i}"} for i in range(16)]
+    await _last_try_is_counts_only([{**NONE_STATEMENT, "facts": facts}])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {**NONE_STATEMENT, "text": "It isn't closed \u2713"},
+        {**NONE_STATEMENT, "text": "It isn't closed. " + "x" * 400},
+        {**NONE_STATEMENT, "facts": NONE_STATEMENT["facts"] * 17},
+        {**NONE_STATEMENT, "text": "Every review is open \u2713"},
+    ],
+)
+async def test_a_claim_of_none_in_a_misshapen_statement_still_shuts_out_text(
+    statement: dict[str, Any],
+) -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[statement])
+    assert status == "error" and text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert rig.session.counts_only
+    assert "none_unsupported" in rig.session.refusals[0]
+
+
+async def test_a_misshapen_statement_with_no_claim_of_none_leaves_text_open() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run(
+        "submit_answer", statements=[{**CELL_STATEMENT, "text": "A review is open \u2713"}]
+    )
+    assert not rig.session.counts_only
+    assert (await rig.run("submit_answer", statements=[CELL_STATEMENT]))[1] == tl.PASSED
+
+
+# --- #711: order statements -----------------------------------------------------------
+
+
+def test_submit_answer_offers_order_statements() -> None:
+    item = tl.SUBMIT_SCHEMA["properties"]["statements"]["items"]
+    order = item["properties"]["order"]
+    assert order["required"] == ["read"]
+    assert set(order["properties"]) == {"read", "name"}
+    assert (
+        "order statement (order, project)"
+        in tl.SUBMIT_SCHEMA["properties"]["statements"]["description"]
+    )
+    assert '{"order": {"read": "rN", "name": "<column>"}}' in tl.SUBMIT_DESCRIPTION
+
+
+async def test_after_a_claim_of_none_an_order_statement_passes() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    await rig.run("rows", **ROWS, sort=["due"])
+    status, text = await rig.run(
+        "submit_answer", statements=[{"order": {"read": "r3"}, "project": "project-a"}]
+    )
+    assert (status, text) == ("success", tl.PASSED)
+    assert rig.session.passed is not None
+    assert [s.text for s in rig.session.passed.statements] == [
+        "The earliest due is Mon 2027-01-11."
+    ]
+
+
+def test_the_submit_description_says_text_may_not_order_rows() -> None:
+    assert "A text statement may not put rows in an order." in tl.SUBMIT_DESCRIPTION

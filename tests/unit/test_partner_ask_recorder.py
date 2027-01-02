@@ -1,4 +1,4 @@
-# Copyright (c) 2026 John Carter. All rights reserved.
+# Copyright (c) 2026, 2027 John Carter. All rights reserved.
 """The ask agent's read recorder and answer event (#662 items 4 and 6).
 
 The partner is an ``httpx.MockTransport`` behind the real ReadClient, so
@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from channel.partner_ask import recorder as rec
-from channel.partner_ask.answer_check import Fact, RecordedRead, Statement
+from channel.partner_ask.answer_check import Fact, RecordedRead, Statement, check_answer
 from channel.partner_ask.errors import StreamStop
 from channel.partner_ask.read_client import ReadClient
 from tests.unit._partner_ask_script import (
@@ -392,6 +392,16 @@ def test_an_incomplete_read_makes_the_statement_partial() -> None:
     assert out["sources"] == [_rows_source(complete=False, total=9)]
 
 
+def test_only_a_read_the_check_marked_exact_is_excused_from_partial() -> None:
+    # Contract v2 §7 (#705): the mark excuses its own read, never another.
+    read = RecordedRead("r2", "rows", dict(ROWS), rows_answer(complete=False, total=9))
+    other = RecordedRead("r3", "rows", dict(ROWS), rows_answer(complete=False, total=9))
+    exact = Statement("t", None, (Fact("r2", "total", 9),), frozenset({"r2"}))
+    both = Statement("t", None, (Fact("r2", "total", 9), Fact("r3", "total", 9)), frozenset({"r2"}))
+    out = rec.answer_event((exact, both), (read, other))["statements"]
+    assert [statement["partial"] for statement in out] == [False, True]
+
+
 def test_given_is_the_sum_of_counts_for_a_counted_read() -> None:
     read = RecordedRead("r2", "rows", {**ROWS, "count_by": "status"}, counts_answer())
     statement = Statement("t", None, (Fact("r2", "count", 2, key="open"),))
@@ -538,3 +548,15 @@ async def test_arguments_json_cannot_carry_are_refused_before_any_step(
     outcome = await h.read("rows", args)
     assert outcome.refused == "value" and outcome.read is None
     assert h.steps == [] and h.partner.calls == []
+
+
+def test_a_count_statement_streams_its_written_sentence_with_the_read_as_its_source() -> None:
+    # #694: the check writes the sentence; the answer carries it with the read as source.
+    result = check_answer(
+        {"statements": [{"count": {"read": "r2"}, "project": None}]}, [ROWS_READ], (), None
+    )
+    assert result.ok, result.reasons
+    event = rec.answer_event(result.statements, (MAP, ROWS_READ))
+    [statement] = event["statements"]
+    assert statement["text"] == result.statements[0].text
+    assert statement["sources"] == [_rows_source()]

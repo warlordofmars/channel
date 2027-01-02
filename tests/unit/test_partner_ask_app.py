@@ -31,6 +31,7 @@ from channel.partner_ask.swap import Profile, Project, SwapResult
 from channel.startup import PLACEHOLDER_VALUE
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    COUNT_TEXT,
     TOTAL_STATEMENT,
     Partner,
     ScriptedModel,
@@ -549,7 +550,8 @@ async def test_a_question_is_answered_end_to_end_through_the_route(
     }
     assert events[1]["read"] == "r2" and events[1]["dataset"] == "table-a"
     statements = events[2]["statements"]
-    assert [s["text"] for s in statements] == [TOTAL_STATEMENT["text"], CELL_STATEMENT["text"]]
+    # The count statement comes back with the sentence code wrote (#694).
+    assert [s["text"] for s in statements] == [COUNT_TEXT, CELL_STATEMENT["text"]]
     assert {src["read"] for s in statements for src in s["sources"]} == {"r2"}
     assert "Unchecked words" not in resp.text
     assert partner.listed == 1

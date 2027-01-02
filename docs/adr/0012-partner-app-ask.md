@@ -7,7 +7,7 @@ Status: Accepted
 A partner app that the same operator runs wants its signed-in user to ask
 questions about the partner's own data, with Channel writing the answers.
 The two sides agreed an interface contract on 2026-12-30
-(`docs/contracts/partner-ask-v1.md`). One question travels like this:
+(`docs/contracts/partner-ask-v2.md`). One question travels like this:
 
 1. The partner gives its browser a short-lived, single-use pass.
 2. The browser posts the question, the pass, a page hint and up to six

@@ -173,22 +173,42 @@ answers may hold at most {MAX_TOTAL_STRUCTURED_BYTES // 1024} KB in all, so read
 How to answer:
 - Call submit_answer with 1 to 8 statements. Each is one line of plain text, at most 400 \
 characters, with no web addresses and no markup.
-- For a long list, give the count and the few rows that matter, and let the answer be \
-partial. An answer too long to write at once is cut off, and counts as refused.
+- For a long list, give the count as a count statement and at most five rows that matter, \
+and let the answer be \
+partial. An answer may cite at most 40 facts in all: one too long to write at once is cut \
+off, and counts as refused.
+- To give a count, or to say there are none, send a count statement instead of text: \
+{{"count": {{"read": "rN"}}}}, with "key" for one entry of a count_by read. Code writes its \
+sentence from that read's own filters, so filter the read to exactly what the question \
+asks; to say there are none, filter it to exactly what is missing. For the highest, lowest, \
+latest or earliest, send an order statement instead of text: \
+{{"order": {{"read": "rN", "name": "<column>"}}}}, for a read sorted by the one column the \
+question orders by, with name the column that names the row (its title, name or date). Code \
+writes its sentence from the read's first row. Give that row's other cells the question asks \
+for, such as a time or a place, in a text statement without the order word. Leave limit \
+unset on a read for an order statement, so every matching row is compared and given. A text \
+statement may \
+not give a count, in digits or in words. Nor may a text statement say, in any words, that \
+something is not so, is missing, is left out or is all there is (no, not, never, nothing, \
+without, missing, unknown, only, just, except, pending, or a word ending in n't). To answer \
+no, send the count statement of 0, or the one cell that answers it ("It is closed"); if \
+neither answers the question, don't call submit_answer. A cited value that holds such words \
+may be quoted whole, in quote marks. If an answer is refused for saying something is missing, \
+or something of all the rows or of rows it does not cite, the last try may send only count \
+or order statements.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
-- List the facts each statement rests on, 1 to 16. Each fact names a read and a kind:
+- List the facts each text statement rests on, 1 to 16. Each fact names a read and a kind:
   - cell: a row's ref, a column, and the value copied exactly;
-  - total: the read's total;
-  - count: a counts entry's value as key, and its rows as value;
   - clock: now, today or weekday, from a read's clock.
-- Every number, date, time, name and quoted phrase in a statement must be in one of its \
-facts. Name a count only with the table's own word for its rows (row_is). Say there is \
-none only from a read filtered with where whose total is 0. Words like next, latest or \
-highest need a read sorted that way, citing its first row.
+- Every number, date, time, name and quoted phrase in a text statement must be in one of \
+its facts. A text statement may not put rows in an order, in any words (next, latest, \
+highest, most, coldest, best, up to): send an order statement.
 - Never work a number out: no difference, sum, conversion or count of the rows you list. \
 If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.
+- Say nothing about rows no fact cites: not what they hold, not that they are missing.
+- Name a row the way a person knows it (its title, name or date), never by an id.
 - Answer only what the question asks. Add no count, total or remark it did not ask for: \
 each is checked like the rest, and one that fails refuses the whole answer.
 - If what you read can't answer the question, don't call submit_answer.

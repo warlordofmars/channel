@@ -35,6 +35,7 @@ from channel.partner_ask.swap import Profile, Project, SwapResult
 from channel.partner_ask.tools import AskSession
 from tests.unit._partner_ask_script import (
     CELL_STATEMENT,
+    COUNT_TEXT,
     MAX_TOKENS,
     MCP_URL,
     PASS2,
@@ -338,7 +339,7 @@ async def test_a_checked_answer_streams_after_its_steps(ask: Any, spies: Spies) 
             "type": "answer",
             "statements": [
                 {
-                    "text": TOTAL_STATEMENT["text"],
+                    "text": COUNT_TEXT,
                     "partial": False,
                     "sources": [{**source, "ref": None, "as_of": None}],
                 },
@@ -433,7 +434,7 @@ async def test_nothing_runs_after_a_second_failure_even_in_the_same_message(ask:
 
 
 async def test_a_first_failure_then_a_fresh_read_and_a_pass(ask: Any) -> None:
-    fixed = {**TOTAL_STATEMENT, "facts": [{"read": "r3", "kind": "total", "value": 2}]}
+    fixed = {**TOTAL_STATEMENT, "count": {"read": "r3"}}
     model = ScriptedModel(
         [call("map")],
         [call("rows", **ROWS)],
@@ -558,7 +559,7 @@ async def test_an_answer_that_cannot_be_built_is_unavailable(
         raise ValueError("made-up")
 
     monkeypatch.setattr(ag, "answer_event", broken)
-    on_r1 = {**TOTAL_STATEMENT, "facts": [{"read": "r1", "kind": "total", "value": 2}]}
+    on_r1 = {**TOTAL_STATEMENT, "count": {"read": "r1"}}
     model = ScriptedModel([call("rows", **ROWS)], [call("submit_answer", statements=[on_r1])])
     run = await ask(model)
     assert run.events[-2:] == [_error("unavailable", True, [{**R2_LINK, "read": "r1"}]), DONE]
@@ -854,9 +855,9 @@ async def test_a_checked_answer_over_400_units_is_unavailable_and_logged_so(
 ) -> None:
     """The check counts code points; the app counts UTF-16 units. The stream refuses it."""
     letters = "\U0001d41a" * 25  # lower-case letters past U+FFFF: two units each
-    text = "2 reviews are open " + (letters + " ") * 8 + "x."
+    text = "A review is open " + (letters + " ") * 8 + "x."
     assert len(text) <= 400 < len(text) + text.count("\U0001d41a")
-    statement = {**TOTAL_STATEMENT, "text": text}
+    statement = {**CELL_STATEMENT, "text": text}
     model = ScriptedModel(
         [call("map")], [call("rows", **ROWS)], [call("submit_answer", statements=[statement])]
     )
@@ -882,7 +883,8 @@ async def test_refused_tries_reach_the_end_line_as_codes_never_text(ask: Any, sp
     assert outcome == "not_supported"
     assert report["tries"] == "2"
     assert (
-        report["refused"] == "unlisted_number+count_noun/unlisted_number+unlisted_name+count_noun"
+        report["refused"]
+        == "unlisted_number+count_noun+count_in_text/unlisted_number+unlisted_name+count_noun+count_in_text"
     )
     assert report["stop"] == "no_answer_passed_the_check"
     logged = spies.text()
@@ -933,7 +935,7 @@ async def test_a_cut_off_answer_is_a_refused_try_and_the_model_is_told_to_shorte
         [call("submit_answer", statements=[TOTAL_STATEMENT])],
     )
     run = await ask(model)
-    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    assert _answer_of(run)["statements"][0]["text"] == COUNT_TEXT
     outcome, report = _end_line(spies)
     assert outcome == "answer"
     assert (report["tries"], report["refused"]) == ("2", "answer_too_long")
@@ -974,7 +976,7 @@ async def test_a_cut_off_after_a_refusal_uses_the_last_try(ask: Any, spies: Spie
     run = await ask(model)
     assert run.events[-2:] == [_error("not_supported", False, [R2_LINK]), DONE]
     _, report = _end_line(spies)
-    assert report["refused"] == "unlisted_number+count_noun/answer_too_long"
+    assert report["refused"] == "unlisted_number+count_noun+count_in_text/answer_too_long"
 
 
 async def test_a_cut_off_with_no_turn_left_ends_in_not_supported(ask: Any, spies: Spies) -> None:
@@ -1000,8 +1002,10 @@ async def test_the_retry_gets_only_the_turns_left(ask: Any) -> None:
 
 def test_the_prompt_says_how_to_answer_a_long_list() -> None:
     assert "1 to 8 statements" in ag.ASK_TEMPLATE
-    assert "give the count and the few rows that matter" in ag.ASK_TEMPLATE
-    assert "at most 8" in tl.CUT_OFF and "give the count and the few rows that matter" in tl.CUT_OFF
+    # Diagnostic round 3 on 4b2cfeb: "the few rows" read as 25 of them.
+    long_list = "give the count as a count statement and at most five rows that matter"
+    assert long_list in ag.ASK_TEMPLATE
+    assert "at most 8" in tl.CUT_OFF and long_list in tl.CUT_OFF
 
 
 # --- one retry of a model turn whose stream failed on Bedrock's side ------------------------
@@ -1035,7 +1039,7 @@ async def test_a_server_error_in_the_stream_asks_the_model_once_more(
         [call("submit_answer", statements=[TOTAL_STATEMENT])],
     )
     run = await ask(model, deadline=ROOM)
-    assert _answer_of(run)["statements"][0]["text"] == TOTAL_STATEMENT["text"]
+    assert _answer_of(run)["statements"][0]["text"] == COUNT_TEXT
     # The same turn, asked again: no read ran twice and nothing was recorded twice.
     assert model.seen[3].messages == model.seen[2].messages
     assert len(run.partner.calls) == 2
@@ -1152,3 +1156,75 @@ def test_the_prompt_says_never_to_work_a_number_out() -> None:
         "- Never work a number out: no difference, sum, conversion or count of the rows you "
         "list. If no fact gives a number, leave it out." in ag.ASK_TEMPLATE
     )
+
+
+def test_the_prompt_says_a_count_is_a_count_statement() -> None:
+    # #694: code writes every count from the read's own filters.
+    assert '{"count": {"read": "rN"}}' in ag.ASK_TEMPLATE
+    assert "Code writes its sentence from that read's own filters" in ag.ASK_TEMPLATE
+    assert "filter the read to exactly what the question asks" in ag.ASK_TEMPLATE
+    assert "A text statement may not give a count, in digits or in words" in ag.ASK_TEMPLATE
+    # Text facts are cells and the clock only.
+    assert "total: the read's total" not in ag.ASK_TEMPLATE
+
+
+def test_the_prompt_says_a_text_statement_may_not_say_something_is_missing() -> None:
+    # #707: a claim of none in a model's text is refused, so the prompt says so.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "Nor may a text statement say, in any words, that something is not so, is missing, is "
+        "left out or is all there is (no, not, never, nothing, without, missing, unknown, only, "
+        "just, except, pending, or a word ending in n't)." in template
+    )
+    # #709: no invitation to reword a "no" into what the cells hold.
+    assert (
+        'To answer no, send the count statement of 0, or the one cell that answers it ("It is '
+        "closed\"); if neither answers the question, don't call submit_answer." in template
+    )
+    assert "say what the cited cells do hold" not in template
+    assert (
+        "If an answer is refused for saying something is missing, or something of all the "
+        "rows or of rows it does not cite, the last try may send only count or order statements."
+        in template
+    )
+
+
+def test_the_prompt_offers_the_order_statement() -> None:
+    # #711: code writes the highest, lowest, latest or earliest.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "For the highest, lowest, latest or earliest, send an order statement instead of "
+        'text: {"order": {"read": "rN", "name": "<column>"}}, for a read sorted by the one '
+        "column the question orders by, with name the column that names the row (its title, "
+        "name or date). Code writes its sentence from the read's first row." in template
+    )
+    # #713: with order words gone from text, the row's other cells need their
+    # own text statement, and a limited read leaves a filtered order partial.
+    assert (
+        "Give that row's other cells the question asks for, such as a time or a place, in a "
+        "text statement without the order word. Leave limit unset on a read for an order "
+        "statement, so every matching row is compared and given." in template
+    )
+    assert "A cited value that holds such words may be quoted whole, in quote marks." in template
+
+
+def test_the_prompt_keeps_answers_to_the_cited_rows_named_as_a_person_knows_them() -> None:
+    # Diagnostic round 2 on c9df87c: "the other two items ...", "Order o4", a cut-off list.
+    assert (
+        "- Say nothing about rows no fact cites: not what they hold, not that they are missing."
+        in (ag.ASK_TEMPLATE)
+    )
+    assert "- Name a row the way a person knows it (its title, name or date), never by an id." in (
+        ag.ASK_TEMPLATE
+    )
+    assert "An answer may cite at most 40 facts in all" in ag.ASK_TEMPLATE
+
+
+def test_the_prompt_says_a_text_statement_may_not_order_rows() -> None:
+    # #713: only an order statement puts rows in an order.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "A text statement may not put rows in an order, in any words (next, latest, highest, "
+        "most, coldest, best, up to): send an order statement." in template
+    )
+    assert "need a read sorted that way, citing its first row" not in template

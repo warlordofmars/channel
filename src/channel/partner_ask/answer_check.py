@@ -8,7 +8,7 @@ module accepts or refuses the whole answer before anything streams
 (contract v1 §7: nothing unchecked is ever streamed). There is no model
 in it. The rules are the design comment on #656, applied to the tool
 answers of contract §4 and the table facts of §5
-(``docs/contracts/partner-ask-v1.md``).
+(``docs/contracts/partner-ask-v2.md``).
 
 - **Pure.** No I/O, no logging, no clock reads (every date comes from a
   read's own clock, §4.3) and no randomness. Equal inputs give equal
@@ -73,8 +73,84 @@ How the text is read:
   ("half", "thousands"), a date, a month or a weekday, and nothing is
   taken from ``about`` or a description. A column of a read the statement
   does not cite lists nothing.
+- **Code writes every order it is sent (#711).** The highest, lowest,
+  latest or earliest may be an order statement: ``{"order": {"read":
+  "rN", "name": "<column>"}, "project": ...}``, text and facts only null or
+  empty. Channel writes it from the ``rows`` read's first row, in its first
+  sort column: highest or lowest for a finite number (never written with an
+  exponent), latest or earliest for a real §4.2 date or time whose weekday
+  fits (``ORDER_WORDS``), and no other kind of value. The optional ``name``
+  column's cell names the row: a date as it is, other text quoted as a
+  filter value is, never a number, and nothing when it is the sort column.
+  With none, "The highest kwh is 31.7." The read's filters lead ('Of the
+  reviews that have status "open", ...'), in the count sentence's words,
+  and a tie with the given second row adds ", as does at least one other
+  <row>". A search, a ``count_by``, no row, or a value, name, filter,
+  column or row word it can't say is ``order_unwritable``. ``not_ordered``,
+  ``not_compared``, the sort column in ``empty_columns``, or any later row
+  it was given whose value is of another kind or further along the order
+  (times with offsets by their instant, other dates by day) is
+  ``order_unsure``; a row given twice is one row, and one with nothing
+  there no rival. Its facts are the first row's cells, and its read is
+  exact for it (§7 (b)) only with no ``where``, and a second row whose
+  value differs (a date by its day) or a total of 1. The sentence meets
+  the text rules and the project rules as a count's does. Like a count, it
+  trusts the partner to have applied its filters: a first row that doesn't
+  match one is not caught.
+- **Code writes every count (#694).** A count, or a claim that there are
+  none, is a count statement: ``{"count": {"read": "rN"}, "project": ...}``,
+  with ``"key"`` for one entry of a ``count_by`` read; a left-out project is
+  null, and text or facts are allowed only as null or empty.
+  Channel checks it rests on a ``rows`` read this question made (the
+  ``_cite`` rules a fact meets), then writes the sentence from that read's
+  own arguments: its total or the entry's rows, the table's ``row_is``
+  word, and every ``where`` filter (less a ``contains`` that an ``=`` on
+  its column with the same value implies), the ``text`` search and the
+  counted key, joined with "and" ("2 reviews have status open.", "225 days have
+  kwh more than 20.", 'No reviews have status "closed".'). A text search
+  is written as what it checks: 'holds every word of "fix login"'. "At
+  least" leads when the read has any ``not_compared``; a zero then, over a
+  filtered column in ``empty_columns``, or with an ``empty_columns`` it
+  can't read, is ``count_unsure``. A ``!=`` matches a row with nothing in
+  the column (contract v2 §4.2), so a zero under it is every row and is
+  said with "lack" ('No reviews lack status "closed".'). A count
+  statement's read, unless it has ``not_compared``, is marked exact for
+  it (``Statement.exact_reads``, §7 (a)). A zero from a text search keeps the humble
+  form ('I found no review that says "x".'). A count statement with no
+  declared project is read as about the project an earlier statement
+  declared, as a pronoun would carry it.
+  Nothing the model or the partner chose may add a claim to the sentence:
+  every text value and the search are quoted, written exactly as compared
+  (no spacing tidied away), and one holding a quote mark (or a letter that
+  looks like one, or two apostrophes) or a sentence break (a title's full
+  stop before a name, "Dr. Sample", or a suffix's at the value's end, "Elm
+  St.", is none: VALUE_TITLES and VALUE_SUFFIXES, in their own case), or
+  over
+  MAX_FILTER_VALUE_CHARS, is refused; a filtered column must be one the
+  read's answer bears out and a plain name; the row words must be plain
+  nouns (one to three words of letters, none of ROW_WORD_STOPS or a
+  number word); arguments in a shape §4.2 doesn't have are refused rather
+  than dropped; booleans are never compared. The sentence
+  must also pass the rules a model's text must (length and allowlist on
+  it, web address and markup on its NFKC copy), or it is
+  ``count_unwritable``; the project
+  rules then apply to it as to any statement. So a wrong filter shows in
+  the answer instead of hiding behind good wording. A text statement that
+  cites a ``total`` or a ``count`` fact, or says a count in words
+  (COUNT_PHRASES: "several", "a few", "many", ...), or puts a number or a
+  word of COUNTING_BEFORE_ROWS ("some", "the one") within two words before
+  a table's row word, wherever that number came from, is ``count_in_text``;
+  a word of HYPHEN_COMPOUNDS ("one-off"), or a number joined by a real
+  hyphen to a word of HYPHEN_UNITS ("a 2-day trip"), is none; a dash is
+  no hyphen. A count
+  word inside the written text of a cited value is that value's.
+  The rules below that rest on a cited total (counts, "at least", none,
+  the word-search form, the cutoff form, project totals) still run on a
+  text statement, for defense in depth, but it is refused either way.
 - **A cutoff the person's own question sets may be said back, in one
-  fixed wording only.** The wording is "<total> <row word> have <column>
+  fixed wording only.** (Since #694 a text statement citing a total is
+  refused whatever its wording, and a count statement writes this form
+  from the filter itself.) The wording is "<total> <row word> have <column>
   <comparison> <limit>", case ignored, with an optional "At least" before
   it and "No" (or "0") for a total of 0: "225 days have kwh more than 20."
   It passes only when all of these hold:
@@ -110,14 +186,41 @@ How the text is read:
   "Only" opening a sentence) and any cited total or count of 0 all need a
   total of 0 from a read filtered by a column, with nothing uncompared and
   no empty column. The honest way to say "every review is open" is "No
-  review is closed", citing a total of 0 from a read filtered on status =
-  closed.
-- **Bounds and ranges are order claims.** A bound every row keeps to, or
-  a word for the highest or lowest ("peaked at", "up to", "as low as", "3
-  or more", "and lower", "leads", any superlative ending in "est") is the
-  highest or lowest value said another way, so it needs the same support:
-  a cited cell in the first row of a read sorted by that column, that way.
-  A range needs both ends, a sorted read each way: a range word ("ranged
+  review is closed", from a read filtered on status = closed whose total
+  is 0. Since #694 a text statement can't cite that total, so these words
+  are always refused in text: a count statement on that read says it.
+- **A claim that something is missing fails closed (#707).** A statement
+  the model writes that says something is not so, is missing, is left out
+  or is all there is (NEGATION_WORDS: not, never, without, missing, empty,
+  unknown, only, just, except, pending, ...; every word ending in "n't",
+  whatever its apostrophe or spaces; "non" and "un" words; "-free"
+  compounds) is a claim of none, and so always refused in text: "The data
+  doesn't record any findings" citing only the appointment was a wrong
+  answer accepted in scored round 1 on 64d4842, since the older none list
+  had no "doesn't". Only a count statement of 0, whose sentence code
+  writes, says there is none. Such a word is part of a cited value only
+  inside a quote of the whole value, as whole words, when the value holds
+  another word ('"Not started"'): a value written unquoted, or only
+  "Missing", and a column name, lend it nothing, since any cell can be
+  cited to borrow its words. "left out" beside a value holding
+  LEFT_OUT_MARKER is the partner's own word, and the left-out rule asks
+  for it. The older none list is read everywhere, as before. After a try
+  refused as a claim of none, the ask session shuts its last try to text
+  (``text_statements=False``: every text statement is ``text_after_none``,
+  #709), since the refusal pushed a true "holds no price" into a false
+  "holds a price column" in scored round 1 on 193481f: a count statement
+  or no answer are the only ways out.
+- **Only an order statement orders rows (#713).** An order word ("next",
+  "latest", "highest", "most", "best", any superlative ending in "est"),
+  or a bound every row keeps to ("peaked at", "up to", "as low as", "3 or
+  more", "and lower", "leads"), which is the highest or lowest value said
+  another way, is ``order_in_text`` in a text statement, whatever it
+  cites: code can't tell which column a text's order word is about, and
+  two reviews of these lists broke them. An order statement says it
+  (#711). "next" in a relative time ("next week") and "at least" are no
+  order words.
+- **A range is two order claims.** A range needs both ends, a sorted read
+  each way (``superlative_unsupported``): a range word ("ranged
   from", "between", "varied"), or two numbers, dates or times joined by
   "to", "through", "until" or a dash ("3-6.5", "from Mon 2027-01-11 to Wed
   2027-01-13") when the statement says cells of one column from several
@@ -132,11 +235,15 @@ How the text is read:
   said is read loosely, by the check's own parsers: digits with either
   sign, number words, ISO and written dates, and times with or without am
   or pm. Whether a cell names its row is read strictly: the number itself,
-  a date it holds, or its text whole, word for word and in its own case.
+  a date it holds, or its text whole, word for word (in its own case when
+  shorter than four characters, in any case otherwise).
   No other of those rows may share what the text matched ("open" on every
   row, or one written "January 2" for two years' rows, names none), and
-  the values being compared name nothing. A cell from the first row of a
-  sorted read is named by its order, though it still counts toward a
+  the values being compared name nothing. A row whose own text in that
+  column (a date, a title) no other of those rows shares is named by it
+  when another of its cells is given beside it ("Wed 2026-12-23 used 25.3
+  kWh"); a bare number never names its row that way. A cell from the
+  first row of a sorted read is named by its order, though it still counts toward a
   joined range. A joined range may carry units ("3 kWh to 6.5 kWh", "$3 to
   $6.5", "3% to 6.5%"). A range or a summary for one project is also held
   to the project rule, like an order word.
@@ -183,9 +290,10 @@ How the text is read:
 Known gaps, left to CH-6's test set:
 
 - a wrong link between two correct facts, and advice phrased as fact:
-  "3 reviews are open" citing the total of a read that never filtered on
-  status, or "Scores are rising" citing a row whose trend column says
-  rising, or a range's ends taken from two columns of one row;
+  "Scores are rising" citing a row whose trend column says rising, or a
+  range's ends taken from two columns of one row ("3 reviews are open"
+  from a read that never filtered on status is closed by #694: a count is
+  written from the read's own filters);
 - a claim about many rows with none of Channel's words for one. Two
   reviews of the claim-word lists (after diagnostic round 1 on bfdb82a)
   closed many wordings each time and found more, the pattern the cutoff
@@ -209,10 +317,12 @@ Known gaps, left to CH-6's test set:
 - a project named by a word in no list, and a person's name in lower case;
 - a name that starts a sentence, or follows "a.m." or another abbreviation
   not in Channel's list;
-- negation by paraphrase: a bare "isn't" or "aren't" negates a cell, and is
-  not read as a claim of none;
+- absence said by a word in no list ("vacant", "awaiting", "little",
+  "nowt"), or by a failure ("it fails on mobile");
+- a cited value's own negation quoted whole but in another sense: any
+  real cell, "Not recorded" from another column, can be cited and quoted
+  ('its findings: "Not recorded"');
 - "none" scoped by another filter than the one the statement names;
-- vague amounts: "a few", "several" and "many" are allowed;
 - order words too common to scan: first, last, top;
 - "may" and "march" with no number beside them, and lower-case roman
   numerals;
@@ -242,11 +352,20 @@ Known right answers refused, by design:
   value of any kind is ever listed, since the model chose it, so "225 days
   used more than 20 kWh" (filtered on ``kwh > 20``) and "There are no
   orders from Zed Quill" (filtered on that customer) are both refused. A
-  cutoff the person's question sets may be said back only in the one
-  fixed wording above ("225 days have kwh more than 20."). Otherwise say
-  the number from a value the statement cites, or leave it out;
+  cutoff the person's question sets is said back by a count statement,
+  which writes it from the filter ("225 days have kwh more than 20.").
+  Otherwise say the number from a value the statement cites, or leave it
+  out;
 - "none of the other orders" and "none of the closed orders": only one
   word may stand between "none of" and the rows it names;
+- any negation in text, even one the cited cells bear out (#707): "It
+  isn't open; it is closed", "Its note is empty" citing a null note, "the
+  number has been left out and cannot be shown", "It is due no later than
+  Mon 2027-01-11", "It is just after lunch", and a value with a negation
+  written unquoted ("It is Not started"). Say what the cells hold ("It is
+  closed"), quote the value whole, or send a count statement of 0;
+- any text statement on the last try after a claim of none was refused
+  (#709), even one that passed on the first try;
 - "the other review, Update docs" and "the rest score 3" refer to a cited
   row, and are refused as claims about the rows not cited; "2 reviews are
   open overall" is refused for "overall"; "Only 2 reviews are open" for
@@ -263,7 +382,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, cast
@@ -302,9 +421,16 @@ REASON_CODES = (
     "unlisted_quote",
     "count_noun",
     "at_least",
+    "count_in_text",
+    "count_unsure",
+    "count_unwritable",
+    "order_unwritable",
+    "order_unsure",
     "none_unsupported",
+    "text_after_none",
     "word_search_none",
     "superlative_unsupported",
+    "order_in_text",
     "summary_unsupported",
     "rows_unnamed",
     "relative_day",
@@ -511,8 +637,9 @@ SCALE_WORDS = (
 )
 SCALE_SUFFIXES = ("k", "m", "bn")
 
-# Channel owns this list: words that claim there is none. A bare "isn't" or
-# "aren't" is not here: it negates a cell ("it isn't open").
+# Channel owns this list: words that claim there is none. They are read
+# anywhere in a statement, inside a cited value too. NEGATION_WORDS below
+# reads more ("it isn't open").
 NONE_TRIGGERS = (
     "no",
     "none",
@@ -543,6 +670,124 @@ NONE_TRIGGERS = (
 # "no longer" is not here: it claims a change over time, which one read
 # can't support, so it is read as a claim of none.
 NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
+# Channel owns this list: words that say something is not so, is missing, is
+# left out or is all there is (#707). A statement the model writes holding one
+# is a claim of none, which fails closed: a text statement can't cite a total
+# (#694), so only a count statement of 0, written by code, says there is none.
+# Read too, whatever the apostrophe and with spaces around it: every word
+# ending in "n't"; every word of three letters or more after "non" and "un"
+# ending in ed, ing, able or ible ("nonexistent", "unassigned"), but "under"
+# words, "united" and "unified"; and every "-free" compound. Unlike
+# NONE_TRIGGERS, a word is not read inside the quote of a cited value that
+# holds another word ('"Not started"'), and there are no NONE_EXCEPTIONS.
+# "left out" within three words after "number" is not read when a cited
+# value holds LEFT_OUT_MARKER: the partner says so, and the left-out rule
+# asks for those words.
+NEGATION_WORDS = (
+    "no",
+    "not",
+    "non",
+    "none",
+    "nothing",
+    "nobody",
+    "no one",
+    "nowhere",
+    "never",
+    "neither",
+    "nor",
+    "nil",
+    "zero",
+    "cannot",
+    "without",
+    "lack",
+    "lacks",
+    "lacked",
+    "lacking",
+    "missing",
+    "absent",
+    "absence",
+    "empty",
+    "blank",
+    "unknown",
+    "unavailable",
+    "unrecorded",
+    "unlisted",
+    "unset",
+    "unpaid",
+    "unread",
+    "unmet",
+    "unsent",
+    "yet to",
+    "still to",
+    "free of",
+    "devoid",
+    "null",
+    "nada",
+    "zilch",
+    "naught",
+    "hardly",
+    "gone",
+    "w/o",
+    # the same, without the apostrophe
+    "doesnt",
+    "dont",
+    "didnt",
+    "isnt",
+    "arent",
+    "wasnt",
+    "werent",
+    "hasnt",
+    "havent",
+    "hadnt",
+    "cant",
+    "couldnt",
+    "wouldnt",
+    "shouldnt",
+    "wont",
+    "aint",
+    "mustnt",
+    "neednt",
+    "nothin",
+    # all there is
+    "only",
+    "just",
+    "merely",
+    "simply",
+    "solely",
+    "exclusively",
+    "limited to",
+    "that's it",
+    "that is it",
+    "that's all",
+    "that is all",
+    # left out
+    "except",
+    "excluding",
+    "apart from",
+    "other than",
+    "besides",
+    "instead of",
+    "outside",
+    "omit",
+    "omits",
+    "omitted",
+    "omitting",
+    "left out",
+    "leave out",
+    "leaves out",
+    "leaving out",
+    "skip",
+    "skips",
+    "skipped",
+    "skipping",
+    "fail to",
+    "fails to",
+    "failed to",
+    "failing to",
+    "silent",
+    "pending",
+    "outstanding",
+)
 # Channel owns this list: words that claim something of every row. They need
 # the same support as a claim of none.
 UNIVERSAL_WORDS = ("all", "every", "each", "both", "neither", "none of", "any of")
@@ -867,6 +1112,54 @@ SUMMARY_WORDS = (
 SUMMARY_LOWER_CASE = ("rose",)
 # A rough amount: one of these right before a number, in digits or in words.
 ROUGH_WORDS = ("about", "around", "close to", "some", "near", "nearly", "almost", "approx")
+# Channel owns this list: a count said in words. Only a count statement may
+# give a count (#694), so a text statement saying one is refused.
+COUNT_PHRASES = (
+    "a couple",
+    "a few",
+    "several",
+    "many",
+    "a handful",
+    "handful of",
+    "dozens",
+    "numerous",
+    "multiple",
+    "a number of",
+    "a lot of",
+    "lots of",
+    "plenty of",
+    "a bunch of",
+    "few",
+    "countless",
+    "various",
+    "myriad",
+    "innumerable",
+    "tons of",
+    "loads of",
+    "heaps of",
+    "bunches of",
+    "number of",
+    "numbers of",
+    "slew of",
+    "host of",
+    "ton of",
+    "multitude of",
+    "plethora of",
+    "great deal of",
+    "plenty",
+    "hardly any",
+    "scarcely any",
+    "barely any",
+    "a lone",
+    "a single",
+    "the lone",
+    "the single",
+    "another",
+)
+# Channel owns this list: words that give a count when the table's row word
+# follows within two words ("some reviews", "the one open review"), as any
+# number does.
+COUNTING_BEFORE_ROWS = ("one", "lone", "single", "some", "few", "another", "both")
 # Channel owns this list: phrases that hold a word of the lists above and
 # claim nothing of the rows ("up to date").
 CLAIM_WORD_EXCEPTIONS = ("up to date", "dropped off", "drop off", "drops off", "as per")
@@ -1315,6 +1608,26 @@ _PROJECT_SEPARATORS = re.compile(r"[\s\-_.]+")
 _SEPARATOR = "\x00"  # between listed values read as one text
 
 _NONE = _any_of(NONE_TRIGGERS)
+# Every mark a model may write for an apostrophe, as "'": the negation rule
+# reads a copy of the text with them so, the same length as the text.
+_AS_APOSTROPHE = str.maketrans(
+    dict.fromkeys("\u2018\u2019\u02bc\u02bb`\u00b4\u2032\uff07\ua78c", "'")
+)
+_NEGATION = re.compile(
+    _WORD_BEFORE
+    + "(?:"
+    + "|".join(_phrase(p) for p in sorted(NEGATION_WORDS, key=len, reverse=True))
+    + r"|[^\W_]*n\s*'+\s*t"  # "isn't", "does n't", "doesn' t"
+    + r"|non[^\W_]{3,}"
+    + r"|un(?!der|ited|ified)[^\W_]{2,}(?:ed|ing|able|ible)"
+    + r"|[^\W_]+-free"
+    + ")"
+    + _WORD_AFTER,
+    re.IGNORECASE,
+)
+_WORD_CHARACTER = re.compile(r"[^\W_]")
+# "number" and at most three words, right before a "left out" (see NEGATION_WORDS).
+_NUMBER_BEFORE = re.compile(r"(?<![^\W_])number(?:\s+[^\W_]+){0,3}\s+\Z", re.IGNORECASE)
 _NO_EXCEPTION_AFTER = re.compile(
     r"\s+(?:"
     + "|".join(_phrase(p.split(maxsplit=1)[1]) for p in NONE_EXCEPTIONS)
@@ -1343,6 +1656,45 @@ def _hyphened_any_of(phrases: Sequence[str], after: str = _WORD_AFTER) -> re.Pat
 
 
 _OTHER_ROWS = _hyphened_any_of(OTHER_ROWS_WORDS)
+_COUNT_PHRASES = _hyphened_any_of(COUNT_PHRASES)
+# Channel owns these lists: hyphened words that hold a number word but give
+# no count ("one-off"), and units a number may be hyphened to ("a 2-day
+# trip"). Only a real hyphen joins them (ASCII, U+2010 or U+2011), never a
+# dash or a minus.
+HYPHEN_COMPOUNDS = ("one-off", "one-time", "one-way", "one-day", "single-use", "two-way")
+HYPHEN_UNITS = (
+    "second",
+    "minute",
+    "hour",
+    "day",
+    "week",
+    "month",
+    "year",
+    "mile",
+    "km",
+    "metre",
+    "meter",
+    "foot",
+    "inch",
+    "pound",
+    "kg",
+    "lb",
+    "page",
+    "step",
+    "star",
+    "point",
+    "person",
+    "seat",
+    "room",
+    "bed",
+    "door",
+    "piece",
+    "pack",
+    "litre",
+    "liter",
+)
+_REAL_HYPHENS = "-\u2010\u2011"
+_JOINED_WORD = re.compile(r"[^\W\d_]+")
 # "Only" opening a sentence ("Only Fix login is open.").
 _ONLY_FIRST = re.compile(r"(?:^|[.!?;:]\s+)(only)" + _WORD_AFTER, re.IGNORECASE)
 _ASCENDING_BOUND = _hyphened_any_of(ASCENDING_BOUND_WORDS)
@@ -1482,11 +1834,19 @@ class Fact:
 
 @dataclass(frozen=True)
 class Statement:
-    """One parsed statement: its text, its declared project (an id or None) and its facts."""
+    """One parsed statement: its text, its declared project (an id or None) and its facts.
+
+    ``exact_reads`` names the reads whose ``complete: false`` does not make
+    this statement partial (contract v2 §7, #705). Only a count statement
+    sets it, for its read when that read has no ``not_compared`` (§7 (a));
+    never the submission. Channel applies §7 (b) to no statement yet: a
+    model's text stays partial on any incomplete source.
+    """
 
     text: str
     project: str | None
     facts: tuple[Fact, ...]
+    exact_reads: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -1539,12 +1899,18 @@ class CheckResult:
     reason, worked out before the reasons are capped, and is empty when the
     answer as a whole drew one. A refusal's retry names them (positions only),
     and the model may send just those: code never drops a statement itself.
+
+    ``none_claimed`` is true when a statement drew ``none_unsupported``, or
+    was refused for its shape with a word of a claim of none in its text,
+    worked out before the reasons are capped: the retry may then send only
+    count statements (#709), wherever the capped list stops.
     """
 
     ok: bool
     reasons: tuple[Reason, ...]
     statements: tuple[Statement, ...]
     passed: tuple[int, ...] = ()
+    none_claimed: bool = False
 
 
 # What a statement must be: the end of every shape sentence.
@@ -1594,25 +1960,70 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "zero and none too) is followed, within two words, by the table's own word for "
             "its rows. A count may only be named for what the table's rows are."
         ),
+        "count_in_text": (
+            "cites a total or a count, or says a count in words. Only a count statement may "
+            'give one: send {"count": {"read": "rN"}}, with "key" for one entry of a count_by '
+            "read, and code writes the sentence from that read's own filters. Filter the "
+            "read to exactly what the question asks."
+        ),
+        "count_unsure": (
+            "counts no rows from a read that could not compare every row, or that filtered on "
+            "a column no row holds anything in, so it can't say there are none. Read again with "
+            "a filter every row can be compared on: = or in on the values you mean."
+        ),
+        "count_unwritable": (
+            "can't be written as a sentence: its read's filters are too long or hold text an "
+            "answer may not, or its table has no usable word for its rows. Read again with "
+            "fewer or plainer filters."
+        ),
         "at_least": (
             "is a count from a read that could not compare every row. Put the words at least "
             "right before the number."
         ),
         "none_unsupported": (
-            "says there is none, or says something of all, every, each or both rows, without "
-            "citing a total of 0 from a read that filtered by a column and compared every "
-            'row. Say "no row is so", citing that total.'
+            "says that something is not so, is missing, is left out or is all there is (a "
+            "word like no, not, never, nothing, without, missing, unknown, only, just, except "
+            "or pending, or one ending in n't), or says something of all, every, each or both "
+            "rows, or of rows it does not cite. A text statement may not. To say there are "
+            "none, send a count statement for a read filtered to exactly what is missing, and "
+            "code writes the sentence: the next try may send only count or order statements. "
+            "If none answers the question, don't submit an answer."
+        ),
+        "text_after_none": (
+            "is a text statement, but the last try said that something is not so or is "
+            "missing, or said something of all the rows or of rows it did not cite, so this "
+            "try may send only count or order statements. If none answers the question, "
+            "don't submit an answer."
+        ),
+        "order_unwritable": (
+            "is an order statement that can't be written: its read is not sorted, searched "
+            "words or counted by a column, or gave no row; or the first row's value in the "
+            "first sort column is not a number, a date or a time; or its name column, filters "
+            "or row words can't be said. Read again, sorted by the one column the question "
+            "orders by, and name the row by a plain column such as its title, name or date."
+        ),
+        "order_unsure": (
+            "is an order statement from a read that could not put every row in order or "
+            "compare every row, or whose sort column no row holds anything in, so it can't "
+            "say which row is first. Read again so that every row can be ordered and compared."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
             'I found no row that says "<the search words>".'
         ),
         "superlative_unsupported": (
-            "puts rows in an order, or says where their values end or range (a word like "
-            "next, latest, highest, most, peak, up to, as low as or between), without citing "
-            "a cell in the first row of a read sorted by that column, in that direction "
-            "(both ways for a range), with every row in order. If the answer needs no order, "
-            "leave that word out."
+            "says where the rows' values range (a word like between, from and to, or "
+            "ranging) without citing a cell in the first row of a read sorted by that column "
+            "each way, with every row in order. Give each end as an order statement, or leave "
+            "the range out."
+        ),
+        "order_in_text": (
+            "puts rows in an order, or says where their values end (a word like next, "
+            "latest, highest, most, coldest, peak, up to or as low as). A text statement may "
+            'not, whatever it cites. Send an order statement, {"order": {"read": "rN", '
+            '"name": "<column>"}}, for a read sorted by the one column the question orders '
+            "by, and code writes the sentence; give that row's other cells in a text "
+            "statement without the order word."
         ),
         "summary_unsupported": (
             "describes the rows as a whole: what they mostly, usually or on average are, a "
@@ -1677,16 +2088,19 @@ def check_answer(
     station_hint: str | None,
     *,
     question: str | None = None,
+    text_statements: bool = True,
 ) -> CheckResult:
     """Accept or refuse a ``submit_answer`` call. Never raises.
 
     ``reads`` are this question's recorded reads only, ``projects`` the
     swap's projects, ``station_hint`` the request's ``station`` or None, and
     ``question`` the person's question, whose cutoffs a statement may say
-    back in one fixed wording (see the module docstring).
+    back in one fixed wording (see the module docstring). With
+    ``text_statements`` false, every text statement is ``text_after_none``
+    and only count statements are checked (#709).
     """
     try:
-        return _check(submission, reads, projects, station_hint, question)
+        return _check(submission, reads, projects, station_hint, question, text_statements)
     except Exception:
         # Fail closed. Nothing reachable is known to raise; this is the
         # backstop for a value no JSON can make (and deep recursion).
@@ -1699,6 +2113,7 @@ def _check(
     projects: Sequence[Project],
     station_hint: str | None,
     question: str | None,
+    text_statements: bool,
 ) -> CheckResult:
     raw = submission.get("statements") if isinstance(submission, Mapping) else None
     if not isinstance(raw, (list, tuple)) or not 1 <= len(raw) <= MAX_STATEMENTS:
@@ -1715,13 +2130,34 @@ def _check(
     reasons: list[Reason] = []
     statements: list[Statement] = []
     inherited: str | None = None  # the project an earlier statement declared
+    misshapen_none = False
     for position, raw_statement in enumerate(raw, start=1):
-        statement, shape = _parse_statement(raw_statement, position)
-        if statement is None:
-            reasons.extend(shape)
+        if isinstance(raw_statement, Mapping) and "count" in raw_statement:
+            statement, found = _count_statement(raw_statement, position, context, inherited)
+            reasons.extend(found)
+            if statement is None:
+                continue
+            statements.append(statement)
+        elif isinstance(raw_statement, Mapping) and "order" in raw_statement:
+            statement, found = _order_statement(raw_statement, position, context, inherited)
+            reasons.extend(found)
+            if statement is None:
+                continue
+            statements.append(statement)
+        elif not text_statements:
+            # The last try was a claim of none (#709): text can't reword it.
+            reasons.append(Reason("text_after_none", position, None))
             continue
-        statements.append(statement)
-        reasons.extend(_StatementCheck(statement, position, context, inherited).run())
+        else:
+            statement, shape = _parse_statement(raw_statement, position)
+            if statement is None:
+                reasons.extend(shape)
+                # Never judged, so read for a claim of none all the same (#709).
+                text = raw_statement.get("text") if isinstance(raw_statement, Mapping) else None
+                misshapen_none = misshapen_none or (isinstance(text, str) and _says_none(text))
+                continue
+            statements.append(statement)
+            reasons.extend(_StatementCheck(statement, position, context, inherited).run())
         if statement.project is not None:
             inherited = statement.project
     # Before the cap, so a statement whose reasons were all cut never counts as passed.
@@ -1731,9 +2167,10 @@ def _check(
         if None in refused
         else tuple(position for position in range(1, len(raw) + 1) if position not in refused)
     )
+    none_claimed = misshapen_none or any(r.code == "none_unsupported" for r in reasons)
     kept = list(dict.fromkeys(reasons))[:MAX_REASONS]  # dedupe, keeping first-seen order
     if kept:
-        return CheckResult(False, tuple(kept), (), passed)
+        return CheckResult(False, tuple(kept), (), passed, none_claimed)
     return CheckResult(True, (), tuple(statements), passed)
 
 
@@ -2690,6 +3127,610 @@ def _count_entry(result: Mapping[str, Any], key: Any) -> Mapping[str, Any] | Non
     return None
 
 
+# --- count statements (#694) ---------------------------------------------------------
+
+_NO_KEY: Any = object()  # a count statement with no ``key``: the read's total
+_COUNT_STATEMENT_FIELDS = frozenset({"count", "project", "text", "facts"})
+_COUNT_FIELDS = frozenset({"read", "key"})
+_ORDER_STATEMENT_FIELDS = frozenset({"order", "project", "text", "facts"})
+_ORDER_FIELDS = frozenset({"read", "name"})
+# A §4.2 date or time, whole: an optional short weekday, the date, and an
+# optional clock and offset. Nothing else, so no claim can ride in it.
+_ORDER_DATE = re.compile(
+    r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?"
+)
+# Channel owns this list: the order words an order statement says, by the
+# kind of value and whether the read is sorted largest or latest first.
+ORDER_WORDS = {
+    ("number", True): "highest",
+    ("number", False): "lowest",
+    ("date", True): "latest",
+    ("date", False): "earliest",
+}
+_NUMBER_OPS = {"<": "less than", "<=": "at most", ">": "more than", ">=": "at least"}
+# What the model or the partner chose goes into a code-written sentence only
+# as a quoted value or a plain name, never as a sentence of its own: no quote
+# mark, no sentence break (., !, ?, ; or : before a space or the end), and a
+# length cap. Anything else makes the count unwritable.
+MAX_FILTER_VALUE_CHARS = 80
+MAX_NAME_CHARS = 40
+_BREAKS_OUT = re.compile("[\"\u201c\u201d\u02b9-\u02bf\u02ee]|''|[.!?;:](?:\\s|$)")
+# Channel owns these lists: abbreviations whose full stop ends no sentence in a
+# quoted value, read in their own case. A title's, only before a name that is
+# no claim word ("Dr. Sample", not "Dr. All"); a suffix's, only at the end of
+# the value ("Elm St.", not "Elm St. All reviews are closed").
+VALUE_TITLES = ("Mr", "Mrs", "Ms", "Dr", "Prof", "St", "Mt")
+VALUE_SUFFIXES = ("St", "Mt", "Ave", "Rd", "Jr", "Sr")
+_TITLE = re.compile(_WORD_BEFORE + "(" + "|".join(VALUE_TITLES) + r")\.(?=\s+([^\W\d_][\w'\-]*))")
+_SUFFIX_AT_END = re.compile(_WORD_BEFORE + "(" + "|".join(VALUE_SUFFIXES) + r")\.$")
+_PLAIN_NAME = re.compile(r"[^\W_][\w'\- ]*")
+_TEXT_OPS = {"<": "before", "<=": "on or before", ">": "after", ">=": "on or after"}
+
+
+def _parse_count(raw: Mapping[str, Any]) -> tuple[str, Any, str | None] | None:
+    """A count statement's read, key (or _NO_KEY) and project, or None when its
+    shape is wrong. It holds ``count``, and a ``project`` (left out, it is
+    null); ``text`` and ``facts`` only as null or empty, since code writes
+    the sentence and makes the fact. ``count`` holds a read id and at most a
+    key a counts entry can have."""
+    count, project = raw.get("count"), raw.get("project")
+    if not set(raw) <= _COUNT_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+        return None
+    if raw.get("text") is not None or raw.get("facts") not in (None, [], ()):
+        return None
+    if not isinstance(count, Mapping) or not set(count) <= _COUNT_FIELDS:
+        return None
+    read = count.get("read")
+    if not (isinstance(read, str) and _READ_ID.fullmatch(read)):
+        return None
+    key = count.get("key", _NO_KEY)
+    if key is not _NO_KEY and not (
+        key is None or isinstance(key, (str, bool)) or _num(key) is not None
+    ):
+        return None
+    return read, key, project
+
+
+def _count_statement(
+    raw: Mapping[str, Any], position: int, context: _Context, inherited: str | None
+) -> tuple[Statement | None, list[Reason]]:
+    """Check a count statement and write its sentence from its read (#694).
+
+    It rests on one fact Channel makes from the read itself: the read's
+    ``total``, or the ``rows`` of the counts entry its key names. The
+    sentence is written from the read's own filters, so it says exactly what
+    the read counted. It must pass the text rules a model's text must.
+    """
+    parsed = _parse_count(raw)
+    if parsed is None:
+        return None, [Reason("shape", position, None)]
+    read_id, key, project = parsed
+    read = context.reads.get(read_id)
+    result = read.result if read is not None and isinstance(read.result, Mapping) else None
+    if key is _NO_KEY:
+        stored = _num(result.get("total")) if result is not None else None
+        fact = Fact(read_id, "total", int(stored) if stored is not None else -1)
+    else:
+        entry = _count_entry(result, key) if result is not None else None
+        stored = _num(entry.get("rows")) if entry is not None else None
+        fact = Fact(read_id, "count", int(stored) if stored is not None else -1, key=key)
+    cite = _cite(fact, 1, context)
+    if cite.problem is not None:
+        return None, [Reason(cite.problem, position, None)]
+    assert cite.result is not None  # a cite with no problem has its read's result
+    text, code = _count_text(cite.args, cite.result, fact)
+    if code is not None:
+        return None, [Reason(code, position, None)]
+    # v2 §7 (a): the total or entry counts every matching row, given or not,
+    # unless the read could not compare some of them.
+    exact = frozenset() if _truthy(cite.result.get("not_compared")) else frozenset({read_id})
+    statement = Statement(text=text, project=project, facts=(fact,), exact_reads=exact)
+    check = _StatementCheck(statement, position, context, inherited)
+    check.counted = True
+    check._projects()
+    return (statement if not check.reasons else None), check.reasons
+
+
+def _order_statement(
+    raw: Mapping[str, Any], position: int, context: _Context, inherited: str | None
+) -> tuple[Statement | None, list[Reason]]:
+    """Check an order statement and write its sentence from its read's first row (#711)."""
+    parsed = _parse_order(raw)
+    if parsed is None:
+        return None, [Reason("shape", position, None)]
+    read_id, name, project = parsed
+    read = context.reads.get(read_id)
+    if read is None:
+        return None, [Reason("unknown_read", position, None)]
+    if read.result is None:
+        return None, [Reason("read_failed", position, None)]
+    written = _order_text(read, name)
+    if isinstance(written, str):
+        return None, [Reason(written, position, None)]
+    text, facts, exact = written
+    statement = Statement(
+        text=text,
+        project=project,
+        facts=facts,
+        exact_reads=frozenset({read_id}) if exact else frozenset(),
+    )
+    check = _StatementCheck(statement, position, context, inherited)
+    check.counted = True  # no pronoun carries a project: read as an earlier one's
+    check._projects()
+    return (statement if not check.reasons else None), check.reasons
+
+
+def _parse_order(raw: Mapping[str, Any]) -> tuple[str, str | None, str | None] | None:
+    """An order statement's read, name column (or None) and project, or None
+    when its shape is wrong. Text and facts only as null or empty."""
+    order, project = raw.get("order"), raw.get("project")
+    if not set(raw) <= _ORDER_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+        return None
+    if raw.get("text") is not None or raw.get("facts") not in (None, [], ()):
+        return None
+    if not isinstance(order, Mapping) or not set(order) <= _ORDER_FIELDS:
+        return None
+    read, name = order.get("read"), order.get("name")
+    if not (isinstance(read, str) and _READ_ID.fullmatch(read)):
+        return None
+    if name is not None and not isinstance(name, str):
+        return None
+    return read, name, project
+
+
+def _order_text(read: RecordedRead, name: str | None) -> tuple[str, tuple[Fact, ...], bool] | str:
+    """An order statement's sentence, facts and whether its read is exact for
+    it (§7 (b)), or the reason code when it can't be said."""
+    args = read.args if isinstance(read.args, Mapping) else _EMPTY
+    result = read.result if isinstance(read.result, Mapping) else None
+    sort = args.get("sort")
+    raw_where = args.get("where")
+    if (
+        read.tool != "rows"
+        or result is None
+        or not (isinstance(sort, (list, tuple)) and sort and isinstance(sort[0], str))
+        or args.get("text") is not None
+        or args.get("count_by") is not None
+        or not (
+            raw_where is None
+            or (
+                isinstance(raw_where, (list, tuple))
+                and all(isinstance(where, Mapping) for where in raw_where)
+            )
+        )
+    ):
+        return "order_unwritable"
+    key = sort[0]
+    descending = key.startswith("-")
+    column = key[1:] if descending else key
+    if name == column:
+        name = None  # the value is the sort column's own: nothing names the row
+    empty = result.get("empty_columns")
+    empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
+    unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
+    if (
+        _truthy(result.get("not_ordered"))
+        or _truthy(result.get("not_compared"))
+        or unreadable
+        or column in empty_names
+    ):
+        return "order_unsure"
+    rows = _as_list(result.get("rows"))
+    first = rows[0] if rows and isinstance(rows[0], Mapping) else None
+    filters = _said_once(list(raw_where or ()))
+    columns = set(_column_names(args, result))
+    named = [column] if name is None else [column, name]
+    if (
+        first is None
+        or not isinstance(first.get("ref"), str)
+        or any("." in part or part not in columns or part not in first for part in named)
+        or any(where.get("field") not in columns for where in filters)
+    ):
+        return "order_unwritable"
+    value = first[column]
+    kind = _order_kind(value)
+    column_words = _said_name(column)
+    nouns = _row_nouns(result)
+    conditions = [_filter_words(where, True, False) for where in filters]
+    name_value = first.get(name) if name is not None else None
+    name_words = None if name is None else _name_words(name_value)
+    if (
+        kind is None
+        or column_words is None
+        or nouns is None
+        or any(condition is None for condition in conditions)
+        or (name is not None and name_words is None)
+    ):
+        return "order_unwritable"
+    # The partner sorts (§4.2); Channel still never calls the first row the
+    # highest while a later row it gave is higher, or of another kind. A row
+    # given twice is one row, and one with nothing there is no rival.
+    later = [
+        other.get(column)
+        for other in rows[1:]
+        if isinstance(other, Mapping) and other.get("ref") != first["ref"]
+    ]
+    held = [other for other in later if not _nothing(other)]
+    if any(_order_kind(other) != kind or _beyond(kind, descending, value, other) for other in held):
+        return "order_unsure"
+    one, many = nouns
+    word = ORDER_WORDS[(kind, descending)]
+    said = _order_value(value)
+    second: Any = later[0] if later else _NO_ROW
+    if name_words is None:
+        body = f"the {word} {column_words} is {said}"
+    else:
+        body = f"{name_words} has the {word} {column_words}, {said}"
+        if second is not _NO_ROW and _same_value(value, second):
+            body += f", as does at least one other {one}"
+    prefix = (
+        f"Of the {many} that {' and '.join(str(c) for c in conditions)}, " if conditions else ""
+    )
+    text = f"{prefix}{body}."
+    text = text[0].upper() + text[1:]
+    checked = _dashes(_nfkc(text))
+    if (
+        len(text) > MAX_TEXT_CHARS
+        or _outside_allowlist(text)
+        or _WEB.search(checked)
+        or _MARKUP.search(checked)
+    ):
+        return "order_unwritable"
+    ref = str(first["ref"])
+    facts = [Fact(read.id, "cell", value, row=ref, column=column)]
+    if name is not None:
+        facts.append(Fact(read.id, "cell", name_value, row=ref, column=name))
+    total = _num(result.get("total"))
+    # §7 (b): no where (the search and not_ordered are refused above), and
+    # a second row that differs, or the only matching row.
+    differs = second is not _NO_ROW and _differs(value, second)
+    exact = not raw_where and (total == 1 or differs)
+    return text, tuple(facts), exact
+
+
+_NO_ROW: Any = object()  # no second row given
+_WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_OrderKey = tuple[str, Any, "datetime | None"]
+
+
+def _order_key(value: Any) -> _OrderKey | None:
+    """What an order compares: ("number", a finite Decimal, None), or
+    ("date", its day, its instant when it has a clock and an offset) for a
+    §4.2 date or time that is real and whose weekday fits; else None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = _num(value)
+        return ("number", number, None) if number is not None else None
+    if not (isinstance(value, str) and _ORDER_DATE.fullmatch(value)):
+        return None
+    weekday, _, iso = value.rpartition(" ")
+    try:
+        if "T" in iso:
+            moment = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            day, instant = moment.date(), moment if moment.tzinfo is not None else None
+        else:
+            day, instant = date.fromisoformat(iso), None
+    except ValueError:
+        return None
+    if weekday and _WEEKDAY_NAMES[day.weekday()] != weekday:
+        return None
+    return "date", day, instant
+
+
+def _order_kind(value: Any) -> str | None:
+    """ "number", "date" (a §4.2 date or time) or None for any other value."""
+    key = _order_key(value)
+    return key[0] if key is not None else None
+
+
+def _nothing(value: Any) -> bool:
+    """Nothing there (§4.2): null, absent or blank."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _order_value(value: Any) -> str:
+    """A number or a date as the sentence writes it: a date exactly as given,
+    a number as the partner wrote it but never with an exponent."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return str(value)
+    if value == 0:
+        return "0"
+    text = repr(value)
+    return format(Decimal(text), "f") if "e" in text.casefold() else text
+
+
+def _name_words(value: Any) -> str | None:
+    """The cell naming the first row: a real date as given, other text quoted
+    (as a filter value is), or None when it can't be said. A number names no
+    row ("12.5 has the highest kwh" reads as an amount), and nor does a text
+    shaped as a date that is not real or whose weekday is wrong."""
+    if _order_kind(value) == "date":
+        return str(value)
+    if not isinstance(value, str) or not value.strip() or _ORDER_DATE.fullmatch(value):
+        return None
+    return _quoted(value)
+
+
+def _row_nouns(result: Mapping[str, Any]) -> tuple[str, str] | None:
+    row_is = result.get("row_is")
+    one = row_is.get("one") if isinstance(row_is, Mapping) else None
+    many = row_is.get("many") if isinstance(row_is, Mapping) else None
+    words = [" ".join(word.split()) if isinstance(word, str) else "" for word in (one, many)]
+    if not all(_plain_noun(word) for word in words):
+        return None
+    return words[0], words[1]
+
+
+def _same_value(first: Any, second: Any) -> bool:
+    """The same value, for saying a tie: equal numbers, or the same text."""
+    a, b = _order_key(first), _order_key(second)
+    if a is None or b is None or a[0] != b[0]:
+        return False
+    return bool(a[1] == b[1]) if a[0] == "number" else first == second
+
+
+def _beyond(kind: str, descending: bool, first: Any, other: Any) -> bool:
+    """``other``, of ``first``'s kind, is further along the order than it:
+    higher or later when sorted down, lower or earlier when up. Two times
+    with offsets by their instant, any other date by its day."""
+    a, b = cast(_OrderKey, _order_key(first)), cast(_OrderKey, _order_key(other))
+    if kind == "date" and a[2] is not None and b[2] is not None:
+        mine, theirs = a[2], b[2]
+    else:
+        mine, theirs = a[1], b[1]
+    return bool(theirs > mine) if descending else bool(theirs < mine)
+
+
+def _differs(first: Any, second: Any) -> bool:
+    """The second row's value is not the first's, for exactness: nothing
+    there differs, and a date differs only by its day. ``second`` is of
+    ``first``'s kind or nothing (the caller refused any other)."""
+    if _nothing(second):
+        return True
+    a, b = cast(_OrderKey, _order_key(first)), cast(_OrderKey, _order_key(second))
+    return bool(a[1] != b[1])
+
+
+def _count_text(
+    args: Mapping[str, Any], result: Mapping[str, Any], fact: Fact
+) -> tuple[str, str | None]:
+    """The sentence a count statement says, or a reason code when it can't be said."""
+    number = int(fact.value)
+    raw_where, search = args.get("where"), args.get("text")
+    # Arguments in a shape §4.2 doesn't have can't be said: fail closed.
+    if (
+        number < 0
+        or (
+            raw_where is not None
+            and not (
+                isinstance(raw_where, (list, tuple))
+                and all(isinstance(where, Mapping) for where in raw_where)
+            )
+        )
+        or (search is not None and not isinstance(search, str))
+    ):
+        return "", "count_unwritable"
+    filters = _said_once(list(raw_where or ()))
+    if fact.kind == "count":
+        filters.append({"field": args.get("count_by"), "op": "=", "value": fact.key})
+    # Any not_compared at all, as the text path reads it (_truthy).
+    at_least = _truthy(result.get("not_compared"))
+    if number == 0:
+        empty = result.get("empty_columns")
+        empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
+        unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
+        filtered = {where.get("field") for where in filters}
+        # No "!=" here: v2 §4.2 makes it the exact opposite of "=", so a row
+        # with nothing in the column matches it and a zero is every row (#705).
+        if at_least or unreadable or any(name in filtered for name in empty_names):
+            return "", "count_unsure"
+    # Only a column the read's answer bears out is named (see _column_names):
+    # the model chose the arguments, and a made-up column is no column.
+    columns = set(_column_names(args, result))
+    if any(where.get("field") not in columns for where in filters):
+        return "", "count_unwritable"
+    row_is = result.get("row_is")
+    one = row_is.get("one") if isinstance(row_is, Mapping) else None
+    many = row_is.get("many") if isinstance(row_is, Mapping) else None
+    words = [" ".join(word.split()) if isinstance(word, str) else "" for word in (one, many)]
+    if not all(_plain_noun(word) for word in words):
+        return "", "count_unwritable"
+    if isinstance(search, str) and search.strip():
+        quoted = _quoted(search)
+        if quoted is None:
+            return "", "count_unwritable"
+    else:
+        quoted = None
+    text = _count_sentence(number, words[0], words[1], quoted, filters, at_least)
+    if text is None or len(text) > MAX_TEXT_CHARS or _outside_allowlist(text):
+        return "", "count_unwritable"
+    # The web and markup rules read the NFKC copy, as they do for a model's text.
+    checked = _dashes(_nfkc(text))
+    if _WEB.search(checked) or _MARKUP.search(checked):
+        return "", "count_unwritable"
+    return text, None
+
+
+def _said_once(filters: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The filters, less a ``contains`` that an ``=`` on its column with the
+    very same value already implies: it would only say that value twice."""
+    equal = {
+        (where.get("field"), where.get("value"))
+        for where in filters
+        if where.get("op") == "=" and isinstance(where.get("value"), str)
+    }
+    return [
+        where
+        for where in filters
+        if not (where.get("op") == "contains" and (where.get("field"), where.get("value")) in equal)
+    ]
+
+
+def _count_sentence(
+    number: int,
+    one: str,
+    many: str,
+    search: str | None,
+    filters: list[Mapping[str, Any]],
+    at_least: bool,
+) -> str | None:
+    """The count in words: "2 reviews have status open.", "No reviews ...",
+    'I found no review that says "x".', or None for a filter it can't say."""
+    humble = number == 0 and search is not None
+    plural = number != 1 and not humble
+    conditions = [_filter_words(where, plural, number == 0) for where in filters]
+    if any(condition is None for condition in conditions):
+        return None
+    said = [condition for condition in conditions if condition is not None]
+    if humble:
+        rest = "".join(f" and {condition}" for condition in said)
+        return f"I found no {one} that says {search}{rest}."
+    if search is not None:
+        said.insert(0, f"{'hold' if plural else 'holds'} every word of {search}")
+    word = many if plural else one
+    if not said:
+        if number == 0:
+            return f"There are no {many}."
+        verb = "are" if plural else "is"
+        return f"There {verb} {'at least ' if at_least else ''}{number} {word}."
+    subject = "No" if number == 0 else f"{'At least ' if at_least else ''}{number}"
+    return f"{subject} {word} {' and '.join(said)}."
+
+
+def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | None:
+    """One filter as words ("have status open"), or None when it can't be said.
+
+    ``zero``: the count is none, so a ``!=`` is said with "lack" rather
+    than a second "not" ('No reviews lack status "closed".'). ``!=`` is the
+    exact opposite of ``=`` (v2 §4.2): a row matches when none of its values
+    in the column is the value, nothing there included, which is just what
+    "do not have" and "lack" say, for a cell of several values too.
+    """
+    # The field is a column the read bears out (checked before), so a text.
+    field, op, value = str(where.get("field")), where.get("op"), where.get("value")
+    name = _said_name(field)
+    if name is None:
+        return None
+    have = "have" if plural else "has"
+    if op in ("=", "!=") and value is None:
+        return f"{have} {'nothing' if op == '=' else 'something'} in {name}"
+    if op == "in":
+        if not (isinstance(value, (list, tuple)) and value):
+            return None
+        # Nothing last, so the list reads "a, b or nothing".
+        ordered = [item for item in value if item is not None] + [
+            item for item in value if item is None
+        ]
+        words = [_value_words(item) for item in ordered]
+        if any(word is None for word in words):
+            return None
+        listed = [word for word in words if word is not None]
+        joined = listed[0] if len(listed) == 1 else f"{', '.join(listed[:-1])} or {listed[-1]}"
+        return f"{have} {name} {joined}"
+    # §4.2: null only with =, != or inside in; a comparison with it says nothing.
+    written = _value_words(value) if value is not None else None
+    if written is None:
+        return None
+    if op == "=":
+        return f"{have} {name} {written}"
+    if op == "!=":
+        if zero:
+            return f"{'lack' if plural else 'lacks'} {name} {written}"
+        return f"{'do' if plural else 'does'} not have {name} {written}"
+    if op == "contains":
+        return f"{have} {name} containing {written}"
+    if op in _NUMBER_OPS and not isinstance(value, bool):
+        words_for = _NUMBER_OPS if _num(value) is not None else _TEXT_OPS
+        return f"{have} {name} {words_for[op]} {written}"
+    return None
+
+
+def _said_name(field: str) -> str | None:
+    """A column as a sentence says it ("temp f"), or None when it can't be."""
+    name = " ".join(re.sub(r"[_.]+", " ", field).split())
+    if not (len(name) <= MAX_NAME_CHARS and _PLAIN_NAME.fullmatch(name)):
+        return None
+    return name
+
+
+def _value_words(value: Any) -> str | None:
+    """A filter value as the sentence writes it; None for one it can't write."""
+    if value is None:
+        return "nothing"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    number = _num(value)
+    if number is not None:
+        return "0" if number == 0 else format(number.normalize(), "f")
+    if isinstance(value, str) and value.strip():
+        return _quoted(value)
+    return None
+
+
+# Channel owns this list: words a table's row word may not hold, since the
+# sentence would read them as a claim ("no reviews", "reviews that are open").
+ROW_WORD_STOPS = (
+    "no",
+    "not",
+    "none",
+    "zero",
+    "all",
+    "every",
+    "each",
+    "any",
+    "both",
+    "only",
+    "that",
+    "which",
+    "who",
+    "whose",
+    "are",
+    "is",
+    "were",
+    "was",
+    "have",
+    "has",
+    "do",
+    "does",
+    "and",
+    "or",
+)
+_ROW_WORD = re.compile(r"[^\W\d_]+(?:[ -][^\W\d_]+){0,2}")
+
+
+def _plain_noun(word: str) -> bool:
+    """A row word a count sentence may say: one to three words of letters
+    (spaces or hyphens between), no word of ROW_WORD_STOPS or NUMBER_WORDS."""
+    if len(word) > MAX_NAME_CHARS or not _ROW_WORD.fullmatch(word):
+        return False
+    parts = re.split(r"[ -]", word.casefold())
+    return not any(part in ROW_WORD_STOPS or part in NUMBER_WORDS for part in parts)
+
+
+def _excuse_title(match: re.Match[str]) -> str:
+    """A title without its full stop, when the word after it is a name: capital,
+    and no word of ROW_WORD_STOPS."""
+    name = match.group(2)
+    if name[:1].isupper() and name.casefold() not in ROW_WORD_STOPS:
+        return match.group(1)
+    return match.group(0)
+
+
+def _quoted(text: str) -> str | None:
+    """A text the model or the partner chose, quoted, or None when it could
+    break out of its quotes, read as a sentence of its own, or run long."""
+    # Only a value written exactly as it is compared: no spacing to tidy away.
+    if text != " ".join(text.split()) or len(text) > MAX_FILTER_VALUE_CHARS:
+        return None
+    # A title's or a suffix's full stop ends no sentence (VALUE_TITLES).
+    excused = _SUFFIX_AT_END.sub(r"\1", _TITLE.sub(_excuse_title, text))
+    if _BREAKS_OUT.search(excused):
+        return None
+    return f'"{text}"'
+
+
 # --- one statement -----------------------------------------------------------------
 
 
@@ -2703,10 +3744,16 @@ class _StatementCheck:
         self.position = position
         self.context = context
         self.inherited = inherited
+        # A count statement has no pronoun to carry a project by, and is read
+        # as about the project an earlier statement declared (#694).
+        self.counted = False
         self.reasons: list[Reason] = []
         # One copy of the text for every word and phrase rule: NFKC, with every
         # dash as "-". Positions below are positions in this copy.
-        text = _dashes(_nfkc(statement.text))
+        # The NFKC text before dashes become "-": same length, so positions
+        # match; a hyphen is told from a dash here (_hyphen_compound).
+        self.nfkc_text = _nfkc(statement.text)
+        text = _dashes(self.nfkc_text)
         self.text = text
         self.quotes = [match.group()[1:-1] for match in _QUOTE.finditer(text)]
         # Quoted words are checked as quotes, and never again as numbers, dates
@@ -2739,8 +3786,8 @@ class _StatementCheck:
         # one fixed wording (_form_limit).
         self.form_limit = self._form_limit() if context.cutoffs else None
         # A claim of none: its words (the word-search form's own "no" aside),
-        # a universal word, or any cited total or count of 0.
-        triggered = self.form_words is None and self._none_triggered()
+        # a negation (#707), a universal word, or any cited total or count of 0.
+        triggered = self.form_words is None and (self._none_triggered() or self._negation_claimed())
         self.none_claimed = triggered or self.universal or self.other_rows or len(zero_facts) > 0
         self.time_matches = list(_RELATIVE_TIME.finditer(text))
         # Each weekday written right beside a full date, by where it starts:
@@ -2801,6 +3848,13 @@ class _StatementCheck:
         self._projects()
         if _OFFER.search(self.text):
             self.add("offer")
+        # Only a count statement may give a count (#694): one reason per
+        # cited total or count, or else one for a count in words.
+        counted = [cite for cite in self.cites if cite.fact.kind in ("total", "count")]
+        for cite in counted:
+            self.add("count_in_text", cite.position)
+        if not counted and (self._claimed(_COUNT_PHRASES) or self._counts_rows()):
+            self.add("count_in_text")
         return self.reasons
 
     # --- what the statement lists ---
@@ -3164,10 +4218,50 @@ class _StatementCheck:
                 return True
         return False
 
-    def _name_spans(self) -> list[tuple[int, int]]:
-        """Where the text writes a cited value, a cited cell's column name (as
-        written, or with "_", "-", "." and camel case as spaces), or a phrase
-        of CLAIM_WORD_EXCEPTIONS."""
+    def _counts_rows(self) -> bool:
+        """A number, or a word of COUNTING_BEFORE_ROWS, with a table's row word
+        within the next two words ("3 reviews", "the one open review"): a count,
+        whatever fact the number came from. Row words of every read count."""
+        nouns = {
+            noun
+            for read in self.context.reads.values()
+            if isinstance(read.result, Mapping)
+            for many in (False, True)
+            if (noun := _row_noun(read.result, many))
+        }
+        tokens = _tokens(self.text)
+        for index, token in enumerate(tokens):
+            if self._hyphen_compound(token):
+                continue  # "one-off", "a 2-day trip"
+            counting = token.text.casefold() in COUNTING_BEFORE_ROWS or (
+                _token_number(tokens, index) is not None
+            )
+            if (
+                counting
+                and not self._named(token.start, token.end)
+                and any(_noun_after(tokens, index, noun) for noun in nouns)
+            ):
+                return True
+        return False
+
+    def _hyphen_compound(self, token: _Token) -> bool:
+        """The token and the word a real hyphen joins to it are a word of
+        HYPHEN_COMPOUNDS, or a number and a word of HYPHEN_UNITS."""
+        end = token.end
+        if end >= len(self.nfkc_text) or self.nfkc_text[end] not in _REAL_HYPHENS:
+            return False
+        joined = _JOINED_WORD.match(self.nfkc_text, end + 1)
+        if joined is None:
+            return False
+        word = joined.group().casefold()
+        if f"{token.text.casefold()}-{word}" in HYPHEN_COMPOUNDS:
+            return True
+        return token.kind == "number" and word in HYPHEN_UNITS
+
+    def _cited_names(self, columns: bool = True) -> set[str]:
+        """Each cited value's text, and, with ``columns``, each cited cell's
+        column name (as written, and with "_", "-", "." and camel case as
+        spaces)."""
         names: set[str] = set()
         for cite in self.cites:
             # Only a cell the read bears out: a made-up column cited as null
@@ -3181,16 +4275,45 @@ class _StatementCheck:
                 continue
             names.update(text for text in _strings(cite.fact.value) if text.strip())
             column = cite.fact.column
-            if column:
+            if columns and column:
                 names.add(column)
                 names.add(re.sub(r"[_.\-]+", " ", _camel_parts(column)))
+        return names
+
+    def _name_spans(self) -> list[tuple[int, int]]:
+        """Where the text writes a cited value, a cited cell's column name, or a
+        phrase of CLAIM_WORD_EXCEPTIONS."""
         spans = [m.span() for m in _CLAIM_WORD_EXCEPTIONS.finditer(self.text)]
-        for name in names:
-            written = _dashes(_nfkc(name)).strip()
-            pattern = r"\s+".join(re.escape(word) for word in written.split())
-            if pattern:
-                spans.extend(m.span() for m in re.finditer(pattern, self.text, re.IGNORECASE))
+        for name in self._cited_names():
+            spans.extend(_written_spans(_dashes(_nfkc(name)), self.text))
         return spans
+
+    def _negation_claimed(self) -> bool:
+        """A negation (NEGATION_WORDS and the rest, #707), read in a copy of
+        the text with every apostrophe as "'", outside every quote of a cited
+        value that holds another word: a value that is only "Missing" or "Not"
+        hides no claim, and one written unquoted is borrowed, not quoted."""
+        text = self.text.translate(_AS_APOSTROPHE)
+        quotes = [m.span() for m in _QUOTE.finditer(self.text)]
+        spans = [
+            span
+            for name in self._cited_names(columns=False)
+            if _WORD_CHARACTER.search(_NEGATION.sub("", written := _negation_form(name)))
+            for span in _written_spans(written, text)
+            if any(qs <= span[0] and span[1] <= qe for qs, qe in quotes)
+        ]
+        marked = any(
+            LEFT_OUT_MARKER in value for cite in self.cites for value in cite.stored_strings()
+        )
+        return any(
+            not any(s <= m.start() and m.end() <= e for s, e in spans)
+            and not (
+                marked
+                and _LEFT_OUT_SAID.fullmatch(m.group())
+                and _NUMBER_BEFORE.search(text, 0, m.start())
+            )
+            for m in _NEGATION.finditer(text)
+        )
 
     def _named(self, start: int, end: int) -> bool:
         return any(s <= start and end <= e for s, e in self.name_spans)
@@ -3264,11 +4387,26 @@ class _StatementCheck:
             # A cell from the first row of a sorted read is named by its order.
             rows = {cite.fact.row for cite in cites if not _first_of_sort(cite, None)}
             keys = {ref: self._name_keys(str(ref), column) - compared for ref in rows}
+            # What each row's own cell in this column says, for a pairing. Only
+            # a text (a date, a title) can name its row this way: a bare number
+            # names nothing ("The open ones score 6.5 and 3").
+            own: dict[Any, set[Any]] = {}
+            for cite in cites:
+                said = self._said_keys(cite.fact.value, strict=False)
+                own.setdefault(cite.fact.row, set()).update(
+                    said if _num(cite.fact.value) is None else set()
+                )
             for ref in rows:
                 others: set[Any] = set()
+                theirs: set[Any] = set()
                 for other in rows - {ref}:
                     others |= keys[other]
-                if not keys[ref] - others:
+                    theirs |= own.get(other, set())
+                # Named by a value of its own no other of these rows shares, or
+                # paired: its own text here is unique, and it is given beside
+                # another cell of its row ("Wed 2026-12-23 used 25.3 kWh").
+                paired = bool(own.get(ref, set()) - theirs) and bool(keys[ref])
+                if not (keys[ref] - others or paired):
                     self.add("rows_unnamed")
                     return
 
@@ -3348,7 +4486,8 @@ class _StatementCheck:
         """What the text writes of ``value``, as keys that two rows share when
         the text matched one thing for both: the number; each date it holds,
         by the ISO date written or the written date's place in the text; and,
-        when ``strict``, its text whole, word for word and in its own case."""
+        when ``strict``, its text whole, word for word (in its own case under
+        four characters)."""
         keys: set[Any] = set()
         number = _num(value)
         if number is not None:
@@ -3367,20 +4506,24 @@ class _StatementCheck:
             written_text = _dashes(_nfkc(text)).strip()
             if strict and written_text:
                 pattern = r"\s+".join(re.escape(word) for word in written_text.split())
-                if re.search(_WORD_BEFORE + pattern + _WORD_AFTER, self.text):
-                    keys.add(("text", written_text))
+                # From four characters a name matches whatever its case ("a
+                # dentist check-up"); a shorter one ("A") only in its own.
+                flags = re.IGNORECASE if len(written_text) >= 4 else 0
+                if re.search(_WORD_BEFORE + pattern + _WORD_AFTER, self.text, flags):
+                    keys.add(("text", written_text.casefold()))
         return keys
 
     def _superlatives(self) -> None:
+        # Only an order statement puts rows in an order (#713): an order or
+        # bound word in text is refused, whatever the text cites.
+        if self.ascending or self.descending or self.either_way:
+            self.add("order_in_text")
         # A range claims both ends, so it needs a sorted read each way.
-        claims = (
-            (False, self.ascending or self.ranged),
-            (True, self.descending or self.ranged),
-            (None, self.either_way),
-        )
-        for descending, claimed in claims:
-            if claimed and not any(_first_of_sort(cite, descending) for cite in self.cites):
-                self.add("superlative_unsupported")
+        if self.ranged and not all(
+            any(_first_of_sort(cite, descending) for cite in self.cites)
+            for descending in (False, True)
+        ):
+            self.add("superlative_unsupported")
         if self.summarized:
             self.add("summary_unsupported")
 
@@ -3450,7 +4593,7 @@ class _StatementCheck:
             self.add("unknown_project")
         # A statement that declares no project but says "it" or "they" after one
         # that did is about that project, for the scope rules.
-        carried = self.inherited if _PRONOUN.search(self.text) else None
+        carried = self.inherited if self.counted or _PRONOUN.search(self.text) else None
         effective = declared if declared is not None else carried
         wrong = unfiltered = False
         for group in self._rows_groups():
@@ -3532,6 +4675,31 @@ class _StatementCheck:
 
 
 # --- rule helpers ------------------------------------------------------------------
+
+
+def _says_none(text: str) -> bool:
+    """A word of a claim of none anywhere in ``text``: the none, negation,
+    universal and other-rows words, with no exemption. For a statement
+    refused for its shape, whose rules never ran (#709)."""
+    read = _dashes(_nfkc(text)).translate(_AS_APOSTROPHE)
+    patterns = (_NONE, _NEGATION, _UNIVERSAL, _OTHER_ROWS, _ONLY_FIRST)
+    return any(pattern.search(read) for pattern in patterns)
+
+
+def _negation_form(name: str) -> str:
+    """A cited value as the negation rule reads it: NFKC, every dash as "-"
+    and every apostrophe as "'"."""
+    return _dashes(_nfkc(name)).translate(_AS_APOSTROPHE)
+
+
+def _written_spans(name: str, text: str) -> list[tuple[int, int]]:
+    """Every place ``text`` writes ``name`` as whole words, case aside and with
+    any run of spaces between its words."""
+    pattern = r"\s+".join(re.escape(word) for word in name.split())
+    if not pattern:
+        return []
+    anchored = f"{_WORD_BEFORE}{pattern}{_WORD_AFTER}"
+    return [m.span() for m in re.finditer(anchored, text, re.IGNORECASE)]
 
 
 def _row_noun(result: Mapping[str, Any] | None, many: bool) -> tuple[str, ...]:

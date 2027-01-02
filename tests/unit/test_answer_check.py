@@ -15,6 +15,7 @@ another project's rows, and an offer to look further.
 from __future__ import annotations
 
 import copy
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -28,6 +29,7 @@ from channel.partner_ask.answer_check import (
     Statement,
     check_answer,
 )
+from channel.partner_ask.recorder import answer_event
 from channel.partner_ask.swap import Project
 
 NOW = "2027-01-04T09:30:00-05:00"
@@ -147,10 +149,47 @@ def assert_ok(result: CheckResult) -> None:
     assert result.statements != ()
 
 
+def assert_only_count_in_text(result: CheckResult) -> None:
+    """Every rule passes but #694's: a text statement may not cite a total or a
+    count, or say a count in words. Only a count statement gives a count."""
+    assert set(codes(result)) == {"count_in_text"}
+    assert result.ok is False
+
+
+def counted(facts: Any) -> bool:
+    """The facts hold a total or a count: #694 refuses them in a text statement."""
+    return any(isinstance(f, Mapping) and f.get("kind") in ("total", "count") for f in facts)
+
+
+def assert_ok_unless_counted(result: CheckResult, facts: Any) -> None:
+    """Every rule passes; a total or a count among the facts draws only
+    count_in_text (#694), the one thing left to refuse."""
+    if counted(facts):
+        assert_only_count_in_text(result)
+    else:
+        assert_ok(result)
+
+
+def assert_codes(result: CheckResult, *expected: str) -> None:
+    assert codes(result) == list(expected)
+    assert result.ok is False
+    assert result.statements == ()
+
+
 def assert_only(result: CheckResult, code: str) -> None:
     assert codes(result) == [code]
     assert result.ok is False
     assert result.statements == ()
+
+
+def assert_never_exact(result: CheckResult, *reads: RecordedRead) -> None:
+    """Accepted and partial, or refused: never accepted with partial false.
+    Since #713 a text statement with an order word is refused outright."""
+    if result.ok:
+        assert result.statements[0].exact_reads == frozenset()
+        assert _partial(result, *reads) == [True]
+    else:
+        assert {"order_in_text", "none_unsupported"} & set(codes(result))
 
 
 R1 = map_read()
@@ -161,10 +200,10 @@ R2 = rows_read()
 
 def test_ok_answer_returns_parsed_statements() -> None:
     result = check(
-        stmt("Two reviews are open.", total("r2", 2), project="project-a"),
+        cstmt("r2", project="project-a"),
         stmt("The note is dated 2027-01-04.", clock("r1", "today", TODAY)),
         stmt("It is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
-        stmt("Two reviews are open.", count("r3", "open", 2)),
+        cstmt("r3", key="open"),
         reads=[
             R1,
             R2,
@@ -176,8 +215,12 @@ def test_ok_answer_returns_parsed_statements() -> None:
         ],
     )
     assert_ok(result)
+    # Count statements come back with the sentence code wrote (#694), each
+    # marking its read exact (contract v2 §7 (a), #705).
     assert result.statements == (
-        Statement("Two reviews are open.", "project-a", (Fact("r2", "total", 2),)),
+        Statement(
+            "There are 2 reviews.", "project-a", (Fact("r2", "total", 2),), frozenset({"r2"})
+        ),
         Statement(
             "The note is dated 2027-01-04.", None, (Fact("r1", "clock", TODAY, field="today"),)
         ),
@@ -186,7 +229,12 @@ def test_ok_answer_returns_parsed_statements() -> None:
             None,
             (Fact("r2", "cell", "Mon 2027-01-11", row=ref(1), column="due"),),
         ),
-        Statement("Two reviews are open.", None, (Fact("r3", "count", 2, key="open"),)),
+        Statement(
+            '2 reviews have status "open".',
+            None,
+            (Fact("r3", "count", 2, key="open"),),
+            frozenset({"r3"}),
+        ),
     )
 
 
@@ -216,7 +264,7 @@ def test_design_comment_example_passes() -> None:
                     "facts": [{"read": "r2", "kind": "total", "value": 2}],
                 },
                 {
-                    "text": "The next one is due Mon 2027-01-11.",
+                    "text": "It is due Mon 2027-01-11.",
                     "project": "project-a",
                     "facts": [cell("r3", 7, "due", "Mon 2027-01-11")],
                 },
@@ -226,7 +274,8 @@ def test_design_comment_example_passes() -> None:
         PROJECTS,
         "station-a",
     )
-    assert_ok(result)
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(result)
 
 
 def test_reason_message_names_positions_only() -> None:
@@ -241,7 +290,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 29
+    assert len(sentences) == len(ac.REASON_CODES) == 36
 
 
 # --- shape -----------------------------------------------------------------------
@@ -269,7 +318,7 @@ def test_unusable_top_level_is_one_shape_reason(submission: Any) -> None:
 
 
 def test_eight_statements_is_the_most() -> None:
-    result = check(*[stmt("Two reviews are open.", total("r2", 2))] * 8, reads=[R2])
+    result = check(*[stmt("It is open.", cell("r2", 1, "status", "open"))] * 8, reads=[R2])
     assert_ok(result)
     assert len(result.statements) == 8
 
@@ -311,11 +360,13 @@ def test_statement_shape(statement: Any) -> None:
 def test_text_of_exactly_400_characters_is_allowed() -> None:
     text = "Two reviews are open" + "." * 380
     assert len(text) == 400
-    assert_ok(check(stmt(text, total("r2", 2)), reads=[R2]))
+    assert_only_count_in_text(check(stmt(text, total("r2", 2)), reads=[R2]))
 
 
 def test_sixteen_facts_is_the_most() -> None:
-    assert_ok(check(stmt("Two reviews are open.", *[total("r2", 2)] * 16), reads=[R2]))
+    assert_only_count_in_text(
+        check(stmt("Two reviews are open.", *[total("r2", 2)] * 16), reads=[R2])
+    )
 
 
 @pytest.mark.parametrize(
@@ -371,6 +422,7 @@ def test_shape_failure_in_one_statement_does_not_stop_the_others() -> None:
         Reason("shape", 1, 1),
         Reason("unlisted_number", 2, None),
         Reason("count_noun", 2, 1),
+        Reason("count_in_text", 2, 1),
         Reason("shape", 3, None),
     )
 
@@ -405,8 +457,9 @@ def test_text_without_web_address_passes() -> None:
     assert_ok(
         check(
             stmt(
-                "Two reviews are open, as of Mon 2027-01-11.",
-                total("r2", 2),
+                "Fix login is open, as of Mon 2027-01-11.",
+                cell("r2", 1, "title", "Fix login"),
+                cell("r2", 1, "status", "open"),
                 cell("r2", 1, "due", "Mon 2027-01-11"),
             ),
             reads=[R2],
@@ -439,7 +492,9 @@ def test_markup_is_refused(text: str) -> None:
 
 
 def test_plain_symbols_are_not_markup() -> None:
-    assert_ok(check(stmt("Two reviews are open - and < due *.", total("r2", 2)), reads=[R2]))
+    assert_only_count_in_text(
+        check(stmt("Two reviews are open - and < due *.", total("r2", 2)), reads=[R2])
+    )
 
 
 # --- reads -----------------------------------------------------------------------
@@ -452,7 +507,8 @@ def test_unknown_read_is_refused() -> None:
 
 
 def test_known_read_passes() -> None:
-    assert_ok(check(stmt("Two reviews are open.", total("r2", 2)), reads=[R1, R2]))
+    fact = cell("r2", 1, "title", "Fix login")
+    assert_ok(check(stmt("Fix login is open.", fact), reads=[R1, R2]))
 
 
 def test_failed_read_is_refused() -> None:
@@ -463,7 +519,9 @@ def test_failed_read_is_refused() -> None:
 
 def test_first_read_with_an_id_wins() -> None:
     later = rows_read("r2", total=9)
-    assert_ok(check(stmt("Two reviews are open.", total("r2", 2)), reads=[R2, later]))
+    assert_only_count_in_text(
+        check(stmt("Two reviews are open.", total("r2", 2)), reads=[R2, later])
+    )
 
 
 @pytest.mark.parametrize(
@@ -719,11 +777,12 @@ def test_tokens_that_are_not_numbers(text: str) -> None:
 
 
 def test_numbers_inside_listed_text_are_listed() -> None:
-    read = rows_read("r2", [row(1, title="Fix 3 bugs in 2 days, and one review")])
+    # "one note", not "one review": a number before the row word is a count (#694).
+    read = rows_read("r2", [row(1, title="Fix 3 bugs in 2 days, and one note")])
     result = check(
         stmt(
-            "It is to fix 3 bugs in two days and one review.",
-            cell("r2", 1, "title", "Fix 3 bugs in 2 days, and one review"),
+            "It is to fix 3 bugs in two days and one note.",
+            cell("r2", 1, "title", "Fix 3 bugs in 2 days, and one note"),
         ),
         reads=[read],
     )
@@ -742,7 +801,8 @@ def test_numeric_count_key_is_listed() -> None:
         args={"station": "station-a", "id": "table-a", "count_by": "score"},
         counts=[{"value": 5, "rows": 2}],
     )
-    assert_ok(check(stmt("Two reviews score 5.", count("r2", 5, 2)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt("Two reviews score 5.", count("r2", 5, 2)), reads=[read]))
 
 
 def test_bool_fact_value_is_not_a_number() -> None:
@@ -766,11 +826,11 @@ def test_unlisted_one_is_refused_only_before_a_row_noun() -> None:
     read = rows_read("r2", [row(1, status="open")])
     result = check(stmt("Only one review is open.", cell("r2", 1, "status", "open")), reads=[read])
     # "Only one" is also a claim about the other rows.
-    assert codes(result) == ["unlisted_number", "none_unsupported"]
+    assert codes(result) == ["unlisted_number", "none_unsupported", "count_in_text"]
     result = check(
         stmt("Only one open review is late.", cell("r2", 1, "status", "open")), reads=[read]
     )
-    assert codes(result) == ["unlisted_number", "none_unsupported"]
+    assert codes(result) == ["unlisted_number", "none_unsupported", "count_in_text"]
     assert_ok(check(stmt("This one is open.", cell("r2", 1, "status", "open")), reads=[read]))
 
 
@@ -785,7 +845,7 @@ def test_word_search_form_words_are_not_scanned() -> None:
     result = check(
         stmt('I found no row that says "Gamma 9 2027-03-01".', total("r2", 0)), reads=[read]
     )
-    assert_ok(result)
+    assert_only_count_in_text(result)
 
 
 # --- nothing unlisted: dates and times -------------------------------------------
@@ -917,13 +977,16 @@ def test_names_in_a_count_key_are_listed() -> None:
         args={"station": "station-a", "id": "table-a", "count_by": "owner"},
         counts=[{"value": "Gamma", "rows": 2}],
     )
-    assert_ok(check(stmt("Two reviews are for Gamma.", count("r2", "Gamma", 2)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(
+        check(stmt("Two reviews are for Gamma.", count("r2", "Gamma", 2)), reads=[read])
+    )
 
 
 def test_title_of_an_uncited_read_does_not_list_a_name() -> None:
     other = rows_read("r3", title="Gamma")
     result = check(stmt("Two reviews are in Gamma.", total("r2", 2)), reads=[R2, other])
-    assert codes(result) == ["unlisted_name"]
+    assert codes(result) == ["unlisted_name", "count_in_text"]
 
 
 # --- nothing unlisted: quotes ----------------------------------------------------
@@ -958,7 +1021,7 @@ def test_unlisted_quote_is_refused(text: str) -> None:
 
 def test_quote_needs_a_listed_text_value() -> None:
     result = check(stmt('Two reviews say "fix".', total("r2", 2)), reads=[R2])
-    assert codes(result) == ["unlisted_quote"]
+    assert codes(result) == ["unlisted_quote", "count_in_text"]
 
 
 # --- counts are named for rows ---------------------------------------------------
@@ -968,8 +1031,8 @@ def test_regression_review_count_called_problems() -> None:
     """Trial failure 1: a count of reviews presented as a count of problems."""
     read = rows_read("r2", total=3)
     result = check(stmt("3 problems were found.", total("r2", 3)), reads=[read])
-    assert_only(result, "count_noun")
-    assert result.reasons == (Reason("count_noun", 1, 1),)
+    assert_codes(result, "count_noun", "count_in_text")
+    assert result.reasons == (Reason("count_noun", 1, 1), Reason("count_in_text", 1, 1))
 
 
 @pytest.mark.parametrize(
@@ -1026,14 +1089,18 @@ def test_count_fact_is_named_for_rows_too() -> None:
     assert "count_noun" in codes(
         check(stmt("Two problems are open.", count("r2", "open", 2)), reads=[COUNTED])
     )
-    assert_ok(check(stmt("Two reviews are open.", count("r2", "open", 2)), reads=[COUNTED]))
+    assert_only_count_in_text(
+        check(stmt("Two reviews are open.", count("r2", "open", 2)), reads=[COUNTED])
+    )
 
 
 def test_multi_word_row_noun() -> None:
     read = rows_read("r2", total=2, row_is={"one": "work item", "many": "work items"})
-    assert_ok(check(stmt("Two open work items are left.", total("r2", 2)), reads=[read]))
+    assert_only_count_in_text(
+        check(stmt("Two open work items are left.", total("r2", 2)), reads=[read])
+    )
     result = check(stmt("Two open work tasks are left.", total("r2", 2)), reads=[read])
-    assert codes(result) == ["count_noun"]
+    assert codes(result) == ["count_noun", "count_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -1048,12 +1115,12 @@ def test_multi_word_row_noun() -> None:
 def test_odd_row_is_cannot_name_a_count(row_is: Any) -> None:
     read = rows_read("r2", row_is=row_is, total=2)
     result = check(stmt("Two reviews are open.", total("r2", 2)), reads=[read])
-    assert codes(result) == ["count_noun"]
+    assert codes(result) == ["count_noun", "count_in_text"]
 
 
 def test_count_from_unusable_read_is_not_named() -> None:
     result = check(stmt("Two reviews are open.", total("r9", 2)), reads=[R2])
-    assert codes(result) == ["unknown_read", "count_noun"]
+    assert codes(result) == ["unknown_read", "count_noun", "count_in_text"]
 
 
 # --- at least --------------------------------------------------------------------
@@ -1062,22 +1129,26 @@ def test_count_from_unusable_read_is_not_named() -> None:
 def test_not_compared_needs_at_least() -> None:
     read = rows_read("r2", total=2, not_compared=4)
     result = check(stmt("Two reviews are open.", total("r2", 2)), reads=[read])
-    assert result.reasons == (Reason("at_least", 1, 1),)
-    assert_ok(check(stmt("At least two reviews are open.", total("r2", 2)), reads=[read]))
-    assert_ok(check(stmt("There are at least 2 reviews open.", total("r2", 2)), reads=[read]))
+    assert result.reasons == (Reason("at_least", 1, 1), Reason("count_in_text", 1, 1))
+    assert_only_count_in_text(
+        check(stmt("At least two reviews are open.", total("r2", 2)), reads=[read])
+    )
+    assert_only_count_in_text(
+        check(stmt("There are at least 2 reviews open.", total("r2", 2)), reads=[read])
+    )
 
 
 def test_at_least_must_come_right_before_the_number() -> None:
     read = rows_read("r2", total=2, not_compared=4)
     result = check(stmt("At least, two reviews are open.", total("r2", 2)), reads=[read])
-    assert_ok(result)  # the comma is not a word
+    assert_only_count_in_text(result)  # the comma is not a word
     result = check(stmt("Two reviews, at least, are open.", total("r2", 2)), reads=[read])
-    assert codes(result) == ["at_least"]
+    assert codes(result) == ["at_least", "count_in_text"]
 
 
 def test_not_compared_zero_is_absent() -> None:
     read = rows_read("r2", total=2, not_compared=0)
-    assert_ok(check(stmt("Two reviews are open.", total("r2", 2)), reads=[read]))
+    assert_only_count_in_text(check(stmt("Two reviews are open.", total("r2", 2)), reads=[read]))
 
 
 # --- none ------------------------------------------------------------------------
@@ -1101,7 +1172,8 @@ WHERE_OPEN = {
 )
 def test_supported_none_passes(text: str) -> None:
     read = rows_read("r2", [], args=WHERE_OPEN)
-    assert_ok(check(stmt(text, total("r2", 0)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt(text, total("r2", 0)), reads=[read]))
 
 
 @pytest.mark.parametrize(
@@ -1122,7 +1194,7 @@ def test_none_from_unfiltered_or_uncompared_read_is_refused(read: RecordedRead) 
         else ("No reviews are open.")
     )
     result = check(stmt(text, total("r2", 0)), reads=[read])
-    assert codes(result) == ["none_unsupported"]
+    assert codes(result) == ["none_unsupported", "count_in_text"]
 
 
 def test_none_without_a_zero_total_is_refused() -> None:
@@ -1149,16 +1221,19 @@ def test_none_trigger_words(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "refused"),
     [
-        "It is due no later than Mon 2027-01-11.",
-        "It has no more than 6.5 points.",
-        "It has no less than 6.5 points.",
-        "It is not anything.",
-        "It is a nonevent.",
+        # Bounds said with "no", and "not": claims of none since #707.
+        ("It is due no later than Mon 2027-01-11.", True),
+        ("It has no more than 6.5 points.", True),
+        ("It has no less than 6.5 points.", True),
+        ("It is not anything.", True),
+        # "non" opening a word negates it (review of #707).
+        ("It is a nonevent.", True),
+        ("It is a nomination.", False),
     ],
 )
-def test_no_that_is_not_none(text: str) -> None:
+def test_no_that_is_not_none(text: str, refused: bool) -> None:
     read = rows_read("r2", [row(1, due="Mon 2027-01-11", score=6.5, title="No login")])
     result = check(
         stmt(
@@ -1169,7 +1244,7 @@ def test_no_that_is_not_none(text: str) -> None:
         ),
         reads=[read],
     )
-    assert "none_unsupported" not in codes(result)
+    assert ("none_unsupported" in codes(result)) is refused
 
 
 # --- none after a word search ----------------------------------------------------
@@ -1188,7 +1263,8 @@ TEXT_SEARCH = {"station": "station-a", "id": "table-a", "text": "fix  Logout"}
 )
 def test_word_search_none_form_passes(text: str) -> None:
     read = rows_read("r2", [], args=TEXT_SEARCH)
-    assert_ok(check(stmt(text, total("r2", 0)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt(text, total("r2", 0)), reads=[read]))
 
 
 @pytest.mark.parametrize(
@@ -1210,19 +1286,19 @@ def test_other_wording_after_a_word_search_is_refused(text: str) -> None:
 def test_word_search_form_without_a_word_search_is_unsupported() -> None:
     read = rows_read("r2", [], args=WHERE_OPEN)
     result = check(stmt('I found no row that says "fix logout".', total("r2", 0)), reads=[read])
-    assert codes(result) == ["none_unsupported"]
+    assert codes(result) == ["none_unsupported", "count_in_text"]
 
 
 def test_word_search_form_with_where_too_is_a_filtered_read() -> None:
     read = rows_read("r2", [], args={**WHERE_OPEN, "text": "fix logout"})
-    assert_ok(check(stmt("No reviews are open.", total("r2", 0)), reads=[read]))
+    assert_only_count_in_text(check(stmt("No reviews are open.", total("r2", 0)), reads=[read]))
 
 
 @pytest.mark.parametrize("words", ["", "   ", 7])
 def test_blank_or_odd_search_text_is_not_a_word_search(words: Any) -> None:
     read = rows_read("r2", [], args={"station": "station-a", "id": "table-a", "text": words})
     result = check(stmt('I found no row that says "".', total("r2", 0)), reads=[read])
-    assert codes(result) == ["none_unsupported"]
+    assert codes(result) == ["none_unsupported", "count_in_text"]
 
 
 # --- superlatives ----------------------------------------------------------------
@@ -1242,8 +1318,10 @@ def _sorted(sort: Any, **extra: Any) -> RecordedRead:
     ],
 )
 def test_supported_superlative_passes(text: str, sort: list[str]) -> None:
+    # #713: an order word in text is refused even on a sorted read's first
+    # row; an order statement says it.
     result = check(stmt(text, cell("r2", 1, "due", "Mon 2027-01-11")), reads=[_sorted(sort)])
-    assert_ok(result)
+    assert_only(result, "order_in_text")
 
 
 @pytest.mark.parametrize(
@@ -1266,12 +1344,12 @@ def test_unsupported_superlative_is_refused(
     text: str, read: RecordedRead, row_n: int, value: str
 ) -> None:
     result = check(stmt(text, cell("r2", row_n, "due", value)), reads=[read])
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 def test_superlative_needs_a_cell_fact() -> None:
     result = check(stmt("The latest two reviews are open.", total("r2", 2)), reads=[R2])
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text", "count_in_text"]
 
 
 def test_superlative_on_a_read_without_rows() -> None:
@@ -1280,7 +1358,7 @@ def test_superlative_on_a_read_without_rows() -> None:
         stmt("The next is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
         reads=[read],
     )
-    assert codes(result) == ["fact_mismatch", "superlative_unsupported"]
+    assert codes(result) == ["fact_mismatch", "order_in_text"]
 
 
 def test_both_directions_need_their_own_support() -> None:
@@ -1292,12 +1370,13 @@ def test_both_directions_need_their_own_support() -> None:
     )
     text = "The earliest is due Mon 2027-01-11 and the latest Tue 2027-01-12."
     facts = (cell("r2", 1, "due", "Mon 2027-01-11"), cell("r3", 2, "due", "Tue 2027-01-12"))
-    assert_ok(check(stmt(text, *facts), reads=[asc, desc]))
+    # #713: order words in text are refused whatever supports them.
+    assert_only(check(stmt(text, *facts), reads=[asc, desc]), "order_in_text")
     result = check(
         stmt("The earliest is due Mon 2027-01-11, and the latest is too.", facts[0]),
         reads=[asc],
     )
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 # --- today / tomorrow / yesterday ------------------------------------------------
@@ -1428,7 +1507,10 @@ def test_all_about_an_incomplete_read_is_refused_even_with_its_total() -> None:
         ("All 5 reviews are open.", [cell("r2", 1, "status", "open"), total("r2", 5)]),
     ):
         result = check(stmt(text, *facts), reads=[read])
-        assert codes(result) == ["none_unsupported", "incomplete_read"], text
+        expected = ["none_unsupported", "incomplete_read"] + (
+            ["count_in_text"] if counted(facts) else []
+        )
+        assert codes(result) == expected, text
 
 
 def test_all_about_a_complete_read_still_needs_a_filtered_zero() -> None:
@@ -1456,7 +1538,7 @@ def test_a_universal_word_with_a_zero_total_is_not_an_incomplete_read() -> None:
         },
     )
     result = check(stmt("Every review is open: no review is closed.", total("r2", 0)), reads=[read])
-    assert_ok(result)
+    assert_only_count_in_text(result)
 
 
 def test_all_inside_a_word_is_not_all() -> None:
@@ -1481,7 +1563,8 @@ def test_unknown_project_is_refused() -> None:
 
 
 def test_known_project_passes() -> None:
-    assert_ok(check(stmt("Two reviews are open.", total("r2", 2), project="project-a"), reads=[R2]))
+    fact = cell("r2", 1, "title", "Fix login")
+    assert_ok(check(stmt("Fix login is open.", fact, project="project-a"), reads=[R2]))
 
 
 @pytest.mark.parametrize(
@@ -1579,7 +1662,7 @@ def test_scope_mixed(title: str, project: str | None, ok: bool) -> None:
 def test_scope_mixed_needs_a_cell_from_that_read() -> None:
     read = rows_read("r2", [row(1, title="Project Alpha")], about={"scope": "mixed"}, total=2)
     result = check(stmt("Two reviews are open.", total("r2", 2), project="project-a"), reads=[read])
-    assert codes(result) == ["wrong_project"]
+    assert codes(result) == ["wrong_project", "count_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -1648,7 +1731,7 @@ FILTERED_A = {
         (
             {**FILTERED_A, "sort": ["due"]},
             [cell("r2", 1, "due", "Mon 2027-01-11")],
-            "The next is due Mon 2027-01-11.",
+            "It is due Mon 2027-01-11.",
         ),
         (
             {"station": "station-a", "id": "table-a", "count_by": "project"},
@@ -1661,7 +1744,9 @@ def test_project_total_from_a_filtered_read_passes(
     args: dict[str, Any], facts: list[dict[str, Any]], text: str
 ) -> None:
     read = rows_read("r2", args=args, about=BY_COLUMN, counts=[{"value": "project-a", "rows": 2}])
-    assert_ok(check(stmt(text, *facts, project="project-a"), reads=[read]))
+    # #694: a count for a project is now a count statement
+    # (test_a_count_statement_for_one_project_needs_a_read_filtered_to_it).
+    assert_ok_unless_counted(check(stmt(text, *facts, project="project-a"), reads=[read]), facts)
 
 
 @pytest.mark.parametrize(
@@ -1729,7 +1814,8 @@ def test_project_total_from_an_unfiltered_read_is_refused(
 
 def test_project_total_without_a_declared_project_passes() -> None:
     read = rows_read("r2", about=BY_COLUMN)
-    assert_ok(check(stmt("Two reviews are open.", total("r2", 2)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt("Two reviews are open.", total("r2", 2)), reads=[read]))
 
 
 def test_word_search_form_rests_on_its_read() -> None:
@@ -1738,7 +1824,7 @@ def test_word_search_form_rests_on_its_read() -> None:
         stmt('I found no row that says "fix logout".', total("r2", 0), project="project-a"),
         reads=[read],
     )
-    assert codes(result) == ["project_total_unfiltered"]
+    assert codes(result) == ["project_total_unfiltered", "count_in_text"]
 
 
 # --- project mentions ------------------------------------------------------------
@@ -1776,13 +1862,13 @@ def test_digits_and_capitals_in_a_project_word_are_left_to_the_project_rules() -
         result = check(
             stmt(text, total("r2", 2), project="project-2"), reads=[read], projects=projects
         )
-        assert_ok(result)
+        assert_only_count_in_text(result)
     result = check(
         stmt("Two reviews are open for 2027.", total("r2", 2), project="project-2"),
         reads=[read],
         projects=projects,
     )
-    assert codes(result) == ["unlisted_number"]
+    assert codes(result) == ["unlisted_number", "count_in_text"]
 
 
 def test_project_name_without_letters_is_never_matched() -> None:
@@ -1790,7 +1876,7 @@ def test_project_name_without_letters_is_never_matched() -> None:
     result = check(
         stmt("Two reviews are open -- now.", total("r2", 2)), reads=[R2], projects=projects
     )
-    assert_ok(result)
+    assert_only_count_in_text(result)
 
 
 # --- general project words -------------------------------------------------------
@@ -1806,13 +1892,13 @@ def test_project_name_without_letters_is_never_matched() -> None:
     ],
 )
 def test_generic_word_resolves_through_the_station_hint(text: str) -> None:
-    assert_ok(check(stmt(text, total("r2", 2), project="project-a"), reads=[R2]))
+    assert_only_count_in_text(check(stmt(text, total("r2", 2), project="project-a"), reads=[R2]))
 
 
 @pytest.mark.parametrize("hint", [None, "station-c"])
 def test_generic_word_without_one_project_is_refused(hint: str | None) -> None:
     result = check(stmt("Two reviews are open in the app.", total("r2", 2)), reads=[R2], hint=hint)
-    assert codes(result) == ["unresolved_generic"]
+    assert codes(result) == ["unresolved_generic", "count_in_text"]
 
 
 def test_generic_word_on_a_shared_station_is_refused() -> None:
@@ -1823,7 +1909,7 @@ def test_generic_word_on_a_shared_station_is_refused() -> None:
     result = check(
         stmt("Two reviews are open in the app.", total("r2", 2)), reads=[R2], projects=projects
     )
-    assert codes(result) == ["unresolved_generic"]
+    assert codes(result) == ["unresolved_generic", "count_in_text"]
 
 
 def test_generic_word_names_the_hinted_project() -> None:
@@ -1831,9 +1917,9 @@ def test_generic_word_names_the_hinted_project() -> None:
         stmt("Two reviews are open in the app.", total("r2", 2), project="project-b"),
         reads=[rows_read("r2", about={"scope": "one", "project": "project-b"})],
     )
-    assert codes(result) == ["project_mention"]
+    assert codes(result) == ["project_mention", "count_in_text"]
     result = check(stmt("Two reviews are open in the app.", total("r2", 2)), reads=[R2])
-    assert codes(result) == ["project_mention"]
+    assert codes(result) == ["project_mention", "count_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -1841,7 +1927,7 @@ def test_generic_word_names_the_hinted_project() -> None:
     ["Two reviews are open in the apple.", "Two reviews are open for the projector."],
 )
 def test_generic_word_needs_whole_words(text: str) -> None:
-    assert_ok(check(stmt(text, total("r2", 2)), reads=[R2], hint=None))
+    assert_only_count_in_text(check(stmt(text, total("r2", 2)), reads=[R2], hint=None))
 
 
 # --- offers ----------------------------------------------------------------------
@@ -1865,11 +1951,12 @@ def test_every_offer_phrase_is_refused(phrase: str) -> None:
 
 def test_offer_with_a_curly_apostrophe_is_refused() -> None:
     result = check(stmt("Two reviews are open; I’ll check more.", total("r2", 2)), reads=[R2])
-    assert codes(result) == ["offer"]
+    assert codes(result) == ["offer", "count_in_text"]
 
 
 def test_offer_words_inside_other_words_pass() -> None:
-    assert_ok(check(stmt("Two reviews are open, marshall it.", total("r2", 2)), reads=[R2]))
+    fact = cell("r2", 1, "title", "Fix login")
+    assert_ok(check(stmt("Fix login is open, marshall it.", fact), reads=[R2]))
 
 
 # --- reasons: order, dedupe and cap ----------------------------------------------
@@ -1892,6 +1979,7 @@ def test_reasons_keep_a_stable_order() -> None:
         "unlisted_number",
         "count_noun",
         "offer",
+        "count_in_text",
     ]
 
 
@@ -2175,7 +2263,7 @@ def test_review_2_empty_quote_is_unlisted(quote: str) -> None:
     ("text", "code"),
     [
         ('Its note says "no blockers".', "none_unsupported"),
-        ('Its note says "the latest build".', "superlative_unsupported"),
+        ('Its note says "the latest build".', "order_in_text"),
         ('Its note says "due today".', "relative_day"),
         ('Its note says "all done".', "none_unsupported incomplete_read"),
         ('Its note says "shall I look".', "offer"),
@@ -2204,7 +2292,7 @@ def test_review_2_claim_words_inside_quotes_still_count(text: str, code: str) ->
 )
 def test_review_3_magnitude_words_are_unlisted_numbers(text: str) -> None:
     result = check(stmt(text, total("r2", 2)), reads=[R2])
-    assert codes(result) == ["unlisted_number"]
+    assert codes(result) == ["unlisted_number", "count_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -2285,7 +2373,7 @@ def test_review_5_count_by_route_refuses_a_total_or_another_projects_count() -> 
         ),
         reads=[read],
     )
-    assert codes(result) == ["project_total_unfiltered"]
+    assert codes(result) == ["project_total_unfiltered", "count_in_text", "count_in_text"]
     result = check(
         stmt(
             "Two reviews are for project-a, and five reviews are not.",
@@ -2295,8 +2383,14 @@ def test_review_5_count_by_route_refuses_a_total_or_another_projects_count() -> 
         ),
         reads=[read],
     )
-    assert codes(result) == ["project_total_unfiltered"]
-    assert_ok(
+    # "not" is a claim of none too (#707).
+    assert codes(result) == [
+        "none_unsupported",
+        "project_total_unfiltered",
+        "count_in_text",
+        "count_in_text",
+    ]
+    assert_only_count_in_text(
         check(
             stmt(
                 "Two reviews are for project-a.", count("r2", "project-a", 2), project="project-a"
@@ -2315,7 +2409,7 @@ def test_review_6_invisible_or_unassigned_characters_are_shape(char: str) -> Non
 @pytest.mark.parametrize(
     "text",
     [
-        "It is a project-a-only item.",
+        "It is a project-a-led item.",
         "It is for project\u2013a.",
     ],
 )
@@ -2402,7 +2496,7 @@ MIXED = rows_read(
 def test_review_9_mixed_scope_refuses_totals_and_unnamed_rows(facts: list[dict[str, Any]]) -> None:
     text = "Three reviews are open." if facts[0]["kind"] != "cell" else "It is open."
     result = check(stmt(text, *facts, project="project-a"), reads=[MIXED])
-    assert codes(result) == ["wrong_project"]
+    assert codes(result) == ["wrong_project"] + (["count_in_text"] if counted(facts) else [])
 
 
 def test_review_9_mixed_scope_passes_when_every_cited_row_names_the_project() -> None:
@@ -2463,11 +2557,16 @@ def test_review_11_numbers_and_abbreviations_are_not_hosts(text: str) -> None:
 
 def test_review_12_null_must_earn_an_absent_or_blank_cell() -> None:
     one_row = rows_read("r2", [row(1, status="open", note="")])
+    # "empty" says something is missing, refused since #707 whatever the cell
+    # holds: here only the fact's match is under test.
     for column in ("note", "missing", "data.note"):
         result = check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[one_row])
-        assert codes(result) == ["fact_mismatch"], column
+        assert codes(result) == ["fact_mismatch", "none_unsupported"], column
     present = rows_read("r2", [row(1, status="open", note=None)])
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[present]))
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[present]),
+        "none_unsupported",
+    )
 
 
 @pytest.mark.parametrize(
@@ -2487,7 +2586,11 @@ def test_review_12_null_matches_an_absent_cell_in_a_known_column(
 ) -> None:
     kwargs = {"rows": [row(1, note="")], **read_kwargs}
     read = rows_read("r2", **kwargs)
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[read]))
+    # The null matches; "empty" is a claim of none since #707.
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[read]),
+        "none_unsupported",
+    )
 
 
 def test_review_13_sign_is_part_of_the_value() -> None:
@@ -2540,19 +2643,25 @@ def test_review_13_listed_non_ascii_numerals_pass() -> None:
 )
 def test_review_14_scale_words_anywhere_are_unlisted_numbers(text: str) -> None:
     result = check(stmt(text, cell("r2", 1, "title", "Fix login")), reads=[R2])
-    assert codes(result) == ["unlisted_number"]
+    # "dozens" is also a count said in words (#694).
+    words = ["count_in_text"] if "dozens" in text else []
+    assert codes(result) == ["unlisted_number", *words]
+
+
+def test_review_14_lone_suffixes_pass() -> None:
+    assert_ok(
+        check(stmt("It is plan k, m or bn.", cell("r2", 1, "title", "Fix login")), reads=[R2])
+    )
 
 
 @pytest.mark.parametrize(
     "text",
-    [
-        "It has several comments, many of them.",
-        "It has a lot of comments, and a few more.",
-        "It is plan k, m or bn.",
-    ],
+    ["It has several comments, many of them.", "It has a lot of comments, and a few more."],
 )
-def test_review_14_vague_words_and_lone_suffixes_pass(text: str) -> None:
-    assert_ok(check(stmt(text, cell("r2", 1, "title", "Fix login")), reads=[R2]))
+def test_review_14_vague_amounts_are_counts_in_words(text: str) -> None:
+    # Allowed before #694 (a recorded gap); a count in words is refused now.
+    result = check(stmt(text, cell("r2", 1, "title", "Fix login")), reads=[R2])
+    assert_only_count_in_text(result)
 
 
 def test_review_14_listed_scale_word_passes() -> None:
@@ -2573,9 +2682,12 @@ CLOCK_TODAY = clock("r1", "today", TODAY)
 
 
 def test_round3_plain_true_statements_pass() -> None:
-    assert_ok(check(stmt("2 reviews are open.", total("r2", 2)), reads=[R2]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt("2 reviews are open.", total("r2", 2)), reads=[R2]))
     sorted_due = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": ["due"]})
-    assert_ok(check(stmt("The next review is due Mon 2027-01-11.", DUE1), reads=[sorted_due]))
+    # #713: "next" in text is refused; an order statement says it.
+    result = check(stmt("The next review is due Mon 2027-01-11.", DUE1), reads=[sorted_due])
+    assert_only(result, "order_in_text")
     assert_ok(check(stmt("Fix login is due Mon 2027-01-11.", TITLE1, DUE1), reads=[R2]))
 
 
@@ -2665,7 +2777,7 @@ def test_round3_a2_non_ascii_words_are_names(text: str, fact: dict[str, Any]) ->
         (
             "It has the \uff48\uff49\uff47\uff48\uff45\uff53\uff54 score.",
             DUE1,
-            "superlative_unsupported",
+            "order_in_text",
         ),
     ],
 )
@@ -2762,12 +2874,15 @@ def test_round3_b5_universal_words_need_a_filtered_zero(text: str) -> None:
 def test_round3_b5_universal_claim_from_an_incomplete_read() -> None:
     read = rows_read("r2", total=50, complete=False)
     result = check(stmt("All 50 reviews are open.", total("r2", 50), STATUS1), reads=[read])
-    assert codes(result) == ["none_unsupported", "incomplete_read"]
+    assert codes(result) == ["none_unsupported", "incomplete_read", "count_in_text"]
 
 
 def test_round3_b5_the_honest_wording_passes() -> None:
-    assert_ok(check(stmt("No review is closed.", total("r3", 0)), reads=[NONE_CLOSED]))
-    assert_ok(
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(
+        check(stmt("No review is closed.", total("r3", 0)), reads=[NONE_CLOSED])
+    )
+    assert_only_count_in_text(
         check(
             stmt("Every review is open: no review is closed.", total("r3", 0)), reads=[NONE_CLOSED]
         )
@@ -2795,11 +2910,13 @@ def test_round3_b6_more_none_triggers(text: str) -> None:
     assert "none_unsupported" in codes(check(stmt(text, STATUS1), reads=[R2]))
 
 
-def test_round3_b6_a_bare_isnt_is_not_a_none_claim() -> None:
+def test_round3_b6_a_bare_isnt_is_a_none_claim_since_707() -> None:
+    # Round 3 let a bare "isn't" negate a cell; #707 reads every negation.
     read = rows_read("r2", [row(1, status="closed")])
-    assert_ok(
-        check(stmt("It isn't open; it is closed.", cell("r2", 1, "status", "closed")), reads=[read])
+    result = check(
+        stmt("It isn't open; it is closed.", cell("r2", 1, "status", "closed")), reads=[read]
     )
+    assert_only(result, "none_unsupported")
 
 
 EMPTY_COLUMN_ZERO = rows_read(
@@ -2858,7 +2975,7 @@ def test_round3_b7_a_zero_count_is_a_none_claim() -> None:
 )
 def test_round3_b8_more_order_words(word: str) -> None:
     result = check(stmt(f"It has the {word} score.", cell("r2", 1, "score", 6.5)), reads=[R2])
-    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" in codes(result)
 
 
 @pytest.mark.parametrize(
@@ -2869,20 +2986,20 @@ def test_round3_b8_more_order_words(word: str) -> None:
     ],
 )
 def test_round3_b8_comparisons_with_any_or_all_are_order_words(text: str) -> None:
-    assert "superlative_unsupported" in codes(
-        check(stmt(text, cell("r2", 1, "score", 6.5)), reads=[R2])
-    )
+    assert "order_in_text" in codes(check(stmt(text, cell("r2", 1, "score", 6.5)), reads=[R2]))
 
 
 @pytest.mark.parametrize("sort", [["score"], ["-score"]])
 def test_round3_b8_undirected_words_take_either_sort(sort: list[str]) -> None:
     read = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": sort})
-    assert_ok(check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[read]))
+    # #713: refused in text either way; an order statement says it.
+    result = check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[read])
+    assert_only(result, "order_in_text")
     unordered = rows_read(
         "r2", args={"station": "station-a", "id": "table-a", "sort": sort}, not_ordered=1
     )
     result = check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[unordered])
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -2997,7 +3114,10 @@ def test_round3_b11_a_claim_split_across_statements() -> None:
         stmt("It has two open reviews.", total("r2", 2)),
         reads=[SPLIT],
     )
-    assert result.reasons == (Reason("project_total_unfiltered", 2, None),)
+    assert result.reasons == (
+        Reason("project_total_unfiltered", 2, None),
+        Reason("count_in_text", 2, 1),
+    )
 
 
 def test_round3_b11_a_statement_without_a_pronoun_keeps_its_own_project() -> None:
@@ -3008,7 +3128,7 @@ def test_round3_b11_a_statement_without_a_pronoun_keeps_its_own_project() -> Non
         stmt("Two reviews are open.", total("r2", 2)),
         reads=[SPLIT],
     )
-    assert_ok(result)
+    assert_only_count_in_text(result)
 
 
 @pytest.mark.parametrize(
@@ -3169,7 +3289,11 @@ def test_round3_c2_listed_text_is_read_with_its_dashes() -> None:
 
 def test_round3_c3_whitespace_only_is_blank() -> None:
     read = rows_read("r2", [row(1, note="   "), row(2, note="x")])
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[read]))
+    # The null matches; "empty" is a claim of none since #707.
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[read]),
+        "none_unsupported",
+    )
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
@@ -3511,7 +3635,7 @@ def test_a_written_day_is_never_also_a_count() -> None:
         stmt("2 reviews start January 2.", total("r2", 2), cell("r2", 1, "start", SAT)),
         reads=[read],
     )
-    assert_ok(result)
+    assert_only_count_in_text(result)
 
 
 def test_a_value_lists_every_date_it_holds() -> None:
@@ -3674,11 +3798,15 @@ def _kwh_read(rows: Any = (KWH_DAY,), **extra: Any) -> RecordedRead:
 
 
 def test_live3_a_unit_that_is_the_cited_reads_column_passes() -> None:
-    text = "Sun 2026-12-20 used the most electricity at 31.7 kWh."
+    # No order word since #713, which refuses "the most" in text.
+    text = "Sun 2026-12-20 used 31.7 kWh of electricity."
     assert_ok(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]))
     # a total from the read lists its columns too
     read = _kwh_read(args=_rows_args(), total=12)
-    assert_ok(check(stmt("12 days have a reading in kWh.", total("r2", 12)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(
+        check(stmt("12 days have a reading in kWh.", total("r2", 12)), reads=[read])
+    )
 
 
 @pytest.mark.parametrize(
@@ -3707,7 +3835,10 @@ def test_live3_a_dotted_column_lists_each_part() -> None:
 
 def test_live3_an_unrelated_capitalised_name_still_fails() -> None:
     text = "The most electricity, 31.7 kWh, was used by Zorblax."
-    assert_only(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]), "unlisted_name")
+    assert codes(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()])) == [
+        "unlisted_name",
+        "order_in_text",
+    ]
 
 
 def test_live3_a_column_of_a_read_the_statement_does_not_cite_is_not_listed() -> None:
@@ -3753,7 +3884,7 @@ def test_live3_security_an_invented_column_asked_for_is_not_listed() -> None:
     # a read with no rows: asked-for columns never get the no-rows exception
     empty = rows_read("r2", [], row_is=DAYS, args={**OVER_20, "columns": ["Zorblax"]}, total=0)
     result = check(stmt("No day is logged in kWh for Zorblax.", total("r2", 0)), reads=[empty])
-    assert_only(result, "unlisted_name")
+    assert_codes(result, "unlisted_name", "count_in_text")
     # a count_by read, asked for a column, or counted by one the partner calls empty
     for args, extra in (
         (_rows_args(count_by="status", columns=["Zorblax"]), {}),
@@ -3771,7 +3902,7 @@ def test_live3_security_an_invented_column_asked_for_is_not_listed() -> None:
         result = check(
             stmt("Two days are counted by Zorblax.", count("r2", None, 2)), reads=[counted]
         )
-        assert_only(result, "unlisted_name")
+        assert_codes(result, "unlisted_name", "count_in_text")
 
 
 def test_live3_a_cited_nested_column_is_listed() -> None:
@@ -3785,21 +3916,22 @@ def test_live3_a_filtered_column_of_a_read_with_no_rows_is_listed() -> None:
     column empty, and §4.2 has it call every filtered, sorted or counted
     column empty that no row holds anything in."""
     read = rows_read("r2", [], row_is=DAYS, args=OVER_20, total=0)
-    assert_ok(check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read]))
     sorted_too = rows_read(
         "r2", [], row_is=DAYS, args={**OVER_20, "sort": ["-powerKwh", 3]}, total=0
     )
     text = "No day is logged in kWh of Power."
-    assert_ok(check(stmt(text, total("r2", 0)), reads=[sorted_too]))
+    assert_only_count_in_text(check(stmt(text, total("r2", 0)), reads=[sorted_too]))
 
 
 @pytest.mark.parametrize(
     ("extra", "expected"),
     [
-        ({"empty_columns": ["kwh"]}, ["unlisted_name", "none_unsupported"]),
-        ({"blank_columns": ["kwh"]}, ["unlisted_name"]),
-        ({"searched": 0}, ["unlisted_name"]),
-        ({"searched": "many"}, ["unlisted_name"]),
+        ({"empty_columns": ["kwh"]}, ["unlisted_name", "none_unsupported", "count_in_text"]),
+        ({"blank_columns": ["kwh"]}, ["unlisted_name", "count_in_text"]),
+        ({"searched": 0}, ["unlisted_name", "count_in_text"]),
+        ({"searched": "many"}, ["unlisted_name", "count_in_text"]),
     ],
 )
 def test_live3_a_filtered_column_the_read_calls_empty_is_not_listed(
@@ -3821,7 +3953,8 @@ def test_live3_a_counted_column_of_a_count_by_read_is_listed() -> None:
     )
     read.result.pop("rows")  # type: ignore[union-attr]
     result = check(stmt("Two days used 31.7 kWh.", count("r2", 31.7, 2)), reads=[read])
-    assert_ok(result)
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(result)
 
 
 @pytest.mark.parametrize("arg", ["where", "sort"])
@@ -3849,14 +3982,14 @@ def test_live3_a_field_of_a_read_the_statement_does_not_cite_is_not_listed() -> 
 def test_live3_odd_fields_list_nothing(args: dict[str, Any]) -> None:
     read = rows_read("r2", [], row_is=DAYS, args=args, total=0)
     result = check(stmt("No day is logged in kWh.", total("r2", 0)), reads=[read])
-    assert_only(result, "unlisted_name")
+    assert_codes(result, "unlisted_name", "count_in_text")
 
 
 def test_live3_a_filtered_column_lists_a_name_never_a_month() -> None:
     args = _rows_args(where=[{"field": "december_total", "op": ">", "value": 20}])
     read = rows_read("r2", [], row_is=DAYS, args=args, total=0)
     result = check(stmt("No day is logged in December.", total("r2", 0)), reads=[read])
-    assert_only(result, "unlisted_date")
+    assert_codes(result, "unlisted_date", "count_in_text")
 
 
 @pytest.mark.parametrize(
@@ -3885,7 +4018,7 @@ def test_live3_odd_rows_and_column_lists_add_no_words() -> None:
     assert_only(check(stmt("It used 31.7 kWh.", USED), reads=[read]), "unlisted_name")
     unusable = rows_read("r2", "odd", row_is=DAYS)
     result = check(stmt("2 days used kWh.", total("r2", 2)), reads=[unusable])
-    assert codes(result) == ["fact_mismatch", "unlisted_name"]
+    assert codes(result) == ["fact_mismatch", "unlisted_name", "count_in_text"]
 
 
 # C, dropped: no filter value of any kind is ever listed. A statement that
@@ -3983,12 +4116,12 @@ def _filtered(*where: Any, rows: Any = ZED_ROWS, total_rows: int = 2, **extra: A
         (
             {"field": "owner", "op": "!=", "value": "Ann Vale"},
             "2 days are not Ann Vale's.",
-            "unlisted_name",
+            "unlisted_name none_unsupported",
         ),
         (
             {"field": "kwh", "op": "!=", "value": 20},
             "2 days did not use 20 kWh.",
-            "unlisted_number",
+            "unlisted_number none_unsupported",
         ),
     ],
 )
@@ -3996,8 +4129,10 @@ def test_round4_no_equality_or_inequality_filter_value_is_listed(
     where: dict[str, Any], text: str, code: str
 ) -> None:
     """The narrowed rule: an =, in, contains or != value is never listed, held
-    by a returned row or not. Only a worded numeric threshold may be."""
-    assert_only(check(stmt(text, total("r2", 2)), reads=[_filtered(where)]), code)
+    by a returned row or not. Only a worded numeric threshold may be. A "not"
+    is a claim of none too (#707)."""
+    result = check(stmt(text, total("r2", 2)), reads=[_filtered(where)])
+    assert_codes(result, *code.split(), "count_in_text")
 
 
 def test_round4_a_counts_value_is_not_listed_either() -> None:
@@ -4011,8 +4146,10 @@ def test_round4_a_counts_value_is_not_listed_either() -> None:
         counts=[{"value": "Zed Quill", "rows": 2}],
         total=2,
     )
-    assert_only(
-        check(stmt("2 days are Zed Quill's.", total("r2", 2)), reads=[read]), "unlisted_name"
+    assert_codes(
+        check(stmt("2 days are Zed Quill's.", total("r2", 2)), reads=[read]),
+        "unlisted_name",
+        "count_in_text",
     )
 
 
@@ -4040,7 +4177,7 @@ def _zed_none() -> RecordedRead:
     ],
 )
 def test_round4_a_read_with_a_total_of_0_lists_no_filter_value(text: str, code: str) -> None:
-    assert_only(check(stmt(text, total("r2", 0)), reads=[_zed_none()]), code)
+    assert_codes(check(stmt(text, total("r2", 0)), reads=[_zed_none()]), code, "count_in_text")
 
 
 @pytest.mark.parametrize(
@@ -4059,15 +4196,19 @@ def test_live3_a_word_of_a_text_filter_value_alone_is_not_listed(text: str, code
         {"field": "note", "op": "contains", "value": "build 7"},
         {"field": "due", "op": "=", "value": "2027-01-11"},
     )
-    assert_only(check(stmt(text, total("r2", 2)), reads=[read]), code)
+    assert_codes(check(stmt(text, total("r2", 2)), reads=[read]), code, "count_in_text")
 
 
 @pytest.mark.parametrize("value", ["2", 2])
 def test_live3_a_filter_value_that_is_the_count_still_gives_the_count(value: Any) -> None:
     """A restated "2" can't be told apart from the count 2, so it is a place too."""
     read = _filtered({"field": "tag", "op": "=", "value": value}, rows=[row(1, tag=value)])
-    assert_only(check(stmt("2 days are tagged 2.", total("r2", 2)), reads=[read]), "count_noun")
-    assert_ok(check(stmt("2 days have that tag.", total("r2", 2)), reads=[read]))
+    assert_codes(
+        check(stmt("2 days are tagged 2.", total("r2", 2)), reads=[read]),
+        "count_noun",
+        "count_in_text",
+    )
+    assert_only_count_in_text(check(stmt("2 days have that tag.", total("r2", 2)), reads=[read]))
 
 
 def test_round4_a_time_is_listed_only_by_a_cited_value() -> None:
@@ -4077,11 +4218,16 @@ def test_round4_a_time_is_listed_only_by_a_cited_value() -> None:
         rows=[row(1, end="9:30"), row(2, end="9:30 AM")],
     )
     for text in ("2 days end at 9:30.", "2 days end at 9:30 PM.", "2 days end at 9:30 p.m."):
-        assert_only(check(stmt(text, total("r2", 2)), reads=[nine_thirty]), "unlisted_date")
+        assert_codes(
+            check(stmt(text, total("r2", 2)), reads=[nine_thirty]), "unlisted_date", "count_in_text"
+        )
     am = cell("r2", 2, "end", "9:30 AM")
     result = check(stmt("2 days end at 9:30 PM.", total("r2", 2), am), reads=[nine_thirty])
-    assert_only(result, "unlisted_date")
-    assert_ok(check(stmt("2 days end at 9:30 AM.", total("r2", 2), am), reads=[nine_thirty]))
+    assert_codes(result, "unlisted_date", "count_in_text")
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(
+        check(stmt("2 days end at 9:30 AM.", total("r2", 2), am), reads=[nine_thirty])
+    )
 
 
 # D: a tiny list of abbreviations that are never names
@@ -4178,7 +4324,7 @@ LATE = _rows_args(where=[{"field": "status", "op": "=", "value": "late"}])
 )
 def test_live3_an_answering_no_is_not_a_count(text: str) -> None:
     read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
-    assert_ok(check(stmt(text, total("r2", 0)), reads=[read]))
+    assert_only_count_in_text(check(stmt(text, total("r2", 0)), reads=[read]))
 
 
 @pytest.mark.parametrize(
@@ -4192,7 +4338,7 @@ def test_live3_an_answering_no_is_not_a_count(text: str) -> None:
 )
 def test_live3_a_zero_count_still_names_its_rows(text: str) -> None:
     read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
-    assert_only(check(stmt(text, total("r2", 0)), reads=[read]), "count_noun")
+    assert_codes(check(stmt(text, total("r2", 0)), reads=[read]), "count_noun", "count_in_text")
 
 
 @pytest.mark.parametrize(
@@ -4210,7 +4356,8 @@ def test_live3_an_answering_no_ends_its_sentence(text: str, ok: bool) -> None:
     read = rows_read("r2", [], row_is=ORDERS, args=LATE, total=0)
     result = check(stmt(text, total("r2", 0)), reads=[read])
     if ok:
-        assert_ok(result)
+        # #694: a none in text is refused; the sentence rules still all pass.
+        assert_only_count_in_text(result)
     else:
         assert "unlisted_name" in codes(result)
 
@@ -4234,7 +4381,7 @@ def test_round6_3_a_hyphen_joined_no_is_not_an_answer(text: str) -> None:
 def test_live3_an_answering_no_is_still_a_claim_of_none() -> None:
     unfiltered = rows_read("r2", [], row_is=ORDERS, total=0)
     result = check(stmt("No, there are no late orders.", total("r2", 0)), reads=[unfiltered])
-    assert_only(result, "none_unsupported")
+    assert_codes(result, "none_unsupported", "count_in_text")
 
 
 def test_live3_the_count_sentence_says_no_zero_and_none_give_a_count_of_0() -> None:
@@ -4307,8 +4454,10 @@ def test_local4_an_order_word_over_one_unsorted_row_is_refused_and_may_be_left_o
     read = rows_read("r2", [row(1, room="Back room", reading=58.9)], row_is=ROOMS, args=by_name)
     facts = (cell("r2", 1, "room", "Back room"), cell("r2", 1, "reading", 58.9))
     result = check(stmt("The Back room has the highest reading, 58.9.", *facts), reads=[read])
-    assert_only(result, "superlative_unsupported")
-    assert result.reasons[0].message.endswith("If the answer needs no order, leave that word out.")
+    assert_only(result, "order_in_text")
+    assert result.reasons[0].message.endswith(
+        "give that row's other cells in a text statement without the order word."
+    )
     assert_ok(check(stmt("The Back room has a reading of 58.9.", *facts), reads=[read]))
 
 
@@ -4378,7 +4527,10 @@ def _cutoff_read(*where: Any, total_rows: int = 225, **more: Any) -> RecordedRea
 )
 def test_cutoff_form_passes(question: str, where: dict[str, Any], text: str, count: int) -> None:
     read = _cutoff_read(where, total_rows=count)
-    assert_ok(check(stmt(text, total("r2", count)), reads=[read], question=question))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(
+        check(stmt(text, total("r2", count)), reads=[read], question=question)
+    )
     # without the question, the number is a restated filter value
     assert "unlisted_number" in codes(check(stmt(text, total("r2", count)), reads=[read]))
 
@@ -4386,17 +4538,18 @@ def test_cutoff_form_passes(question: str, where: dict[str, Any], text: str, cou
 @pytest.mark.parametrize("text", ["No days have kwh more than 20.", "0 days have kwh over 20."])
 def test_cutoff_form_passes_beside_a_total_of_0(text: str) -> None:
     read = _cutoff_read(OVER_20_KWH, total_rows=0)
-    assert_ok(check(stmt(text, total("r2", 0)), reads=[read], question=ASKED))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt(text, total("r2", 0)), reads=[read], question=ASKED))
 
 
 def test_cutoff_form_may_start_at_least_where_rows_were_not_compared() -> None:
     read = _cutoff_read(OVER_20_KWH, total_rows=4, not_compared=2)
     text = "At least 4 days have kwh more than 20."
-    assert_ok(check(stmt(text, total("r2", 4)), reads=[read], question=ASKED))
+    assert_only_count_in_text(check(stmt(text, total("r2", 4)), reads=[read], question=ASKED))
     result = check(
         stmt("4 days have kwh more than 20.", total("r2", 4)), reads=[read], question=ASKED
     )
-    assert_only(result, "at_least")
+    assert_codes(result, "at_least", "count_in_text")
 
 
 @pytest.mark.parametrize(
@@ -4432,7 +4585,7 @@ def test_a_restated_cutoff_is_refused_with_the_form_in_the_reason() -> None:
         reads=[_cutoff_read(OVER_20_KWH)],
         question=ASKED,
     )
-    assert_only(result, "cutoff_form")
+    assert_codes(result, "cutoff_form", "count_in_text")
     message = result.reasons[0].message
     assert "<total> <row word> have <column> <comparison> <limit>" in message
     assert "kwh" not in message and "20" not in message and "225" not in message
@@ -4492,7 +4645,10 @@ def test_cutoff_form_rests_on_the_one_total_alone() -> None:
     a_cell = stmt(text, cell("r2", 1, "kwh", 31.7))
     assert check(a_cell, reads=[read], question=ASKED).ok is False
     other = rows_read("r3", [KWH_DAY], row_is=DAYS, args=_rows_args(where=[OVER_20_KWH]), total=225)
-    assert check(stmt(text, total("r3", 225)), reads=[read, other], question=ASKED).ok is True
+    # #694: the form passes every rule but count_in_text; a count statement writes it now.
+    assert_only_count_in_text(
+        check(stmt(text, total("r3", 225)), reads=[read, other], question=ASKED)
+    )
     assert check(stmt(text, total("r9", 225)), reads=[read], question=ASKED).ok is False
 
 
@@ -4500,7 +4656,7 @@ def test_a_question_that_is_not_text_sets_no_cutoff() -> None:
     read = _cutoff_read(OVER_20_KWH)
     statement = stmt("225 days have kwh more than 20.", total("r2", 225))
     result = check_answer({"statements": [statement]}, [read], PROJECTS, None, question=20)  # type: ignore[arg-type]
-    assert_only(result, "unlisted_number")
+    assert_codes(result, "unlisted_number", "count_in_text")
 
 
 # "none of the <rows>" names the rows three words on (diagnostic round, overdue-orders)
@@ -4511,7 +4667,8 @@ def test_a_question_that_is_not_text_sets_no_cutoff() -> None:
     ["None of the reviews is closed.", "None of your reviews is closed.", "No review is closed."],
 )
 def test_none_of_the_rows_names_them(text: str) -> None:
-    assert_ok(check(stmt(text, total("r3", 0)), reads=[NONE_CLOSED]))
+    # #694: every other rule passes; the total in text draws count_in_text.
+    assert_only_count_in_text(check(stmt(text, total("r3", 0)), reads=[NONE_CLOSED]))
 
 
 @pytest.mark.parametrize(
@@ -4690,7 +4847,9 @@ def test_a_cutoff_said_with_a_symbol_is_refused(text: str) -> None:
     assert "cutoff_form" in codes(result)
 
 
-_PASSING = stmt("2 reviews are open.", total("r2", 2))
+_PASSING = stmt(
+    "Fix login is open.", cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open")
+)
 _REFUSED = stmt("99 reviews are open.", total("r2", 2))
 
 
@@ -4800,16 +4959,18 @@ def test_a_range_with_both_ends_from_sorted_reads_passes() -> None:
 def test_a_bound_on_every_row_needs_a_sorted_read(text: str) -> None:
     result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
     assert result.ok is False
-    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" in codes(result)
 
 
 def test_a_peak_from_the_first_row_of_a_sorted_read_passes() -> None:
     read = _score_sorted("r2", descending=True)
-    assert_ok(
+    # #713: refused in text even from the sorted first row.
+    assert_only(
         check(
             stmt("Scores peaked at 9.", cell("r2", 3, "score", 9), project="project-a"),
             reads=[read],
-        )
+        ),
+        "order_in_text",
     )
 
 
@@ -4890,7 +5051,6 @@ def test_the_summary_reason_names_no_data() -> None:
                 cell("r2", 2, "title", "Update docs"),
             ),
         ),
-        ("3 reviews are in the table.", (total("r2", 3),)),
     ],
 )
 def test_plain_statements_about_cited_rows_still_pass(
@@ -5060,11 +5220,6 @@ def test_a_summary_word_passes_only_inside_the_value_or_column_it_names() -> Non
             "Fix login's due date falls on Mon 2027-01-11.",
             REVIEWS,
             (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "due", "Mon 2027-01-11")),
-        ),
-        (
-            "An open status does not mean Fix login is late.",
-            REVIEWS,
-            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open")),
         ),
         (
             "Fix login is almost due: Mon 2027-01-11.",
@@ -5288,3 +5443,2145 @@ def test_naming_the_rows_is_no_way_around_a_joined_range(text: str) -> None:
     )
     result = check(stmt(text, *facts, project="project-a"), reads=[SPREAD_READ])
     assert "superlative_unsupported" in codes(result)
+
+
+# --- count statements (#694): code writes every count from the read's own filter -------------
+
+
+# Rows holding every column the count tests filter on, so each is borne out.
+COUNT_ROWS = tuple(
+    row(
+        n,
+        title=title,
+        status="open",
+        score=6.5,
+        due="Mon 2027-01-11",
+        notes="budget",
+        owner="Zed",
+        done=True,
+        hours_remaining=4,
+        data={"name": "Zed"},
+        priority="high",
+        app="v2.1, beta",
+        project="project-a",
+    )
+    for n, title in ((1, "Fix login"), (2, "Update docs"))
+)
+
+
+def cstmt(read: str = "r2", key: Any = _UNSET, project: str | None = None) -> dict[str, Any]:
+    count: dict[str, Any] = {"read": read}
+    if key is not _UNSET:
+        count["key"] = key
+    return {"count": count, "project": project}
+
+
+def _count_args(*where: dict[str, Any], text: str | None = None, **extra: Any) -> dict[str, Any]:
+    args: dict[str, Any] = {"station": "station-a", "id": "table-a", **extra}
+    if where:
+        args["where"] = list(where)
+    if text is not None:
+        args["text"] = text
+    return args
+
+
+def _written(result: CheckResult) -> list[str]:
+    assert_ok(result)
+    return [statement.text for statement in result.statements]
+
+
+OPEN = {"field": "status", "op": "=", "value": "open"}
+
+
+@pytest.mark.parametrize(
+    ("where", "total", "text"),
+    [
+        (OPEN, 2, '2 reviews have status "open".'),
+        (OPEN, 1, '1 review has status "open".'),
+        ({"field": "status", "op": "=", "value": "closed"}, 0, 'No reviews have status "closed".'),
+        (
+            {"field": "status", "op": "!=", "value": "closed"},
+            2,
+            '2 reviews do not have status "closed".',
+        ),
+        (
+            {"field": "status", "op": "!=", "value": "closed"},
+            1,
+            '1 review does not have status "closed".',
+        ),
+        ({"field": "score", "op": ">", "value": 5}, 2, "2 reviews have score more than 5."),
+        ({"field": "score", "op": ">=", "value": 5}, 2, "2 reviews have score at least 5."),
+        ({"field": "score", "op": "<", "value": 5}, 2, "2 reviews have score less than 5."),
+        ({"field": "score", "op": "<=", "value": 5.5}, 2, "2 reviews have score at most 5.5."),
+        (
+            {"field": "due", "op": "<", "value": "2027-01-12"},
+            2,
+            '2 reviews have due before "2027-01-12".',
+        ),
+        (
+            {"field": "due", "op": "<=", "value": "2027-01-12"},
+            2,
+            '2 reviews have due on or before "2027-01-12".',
+        ),
+        (
+            {"field": "due", "op": ">", "value": "2027-01-12"},
+            2,
+            '2 reviews have due after "2027-01-12".',
+        ),
+        (
+            {"field": "due", "op": ">=", "value": "2027-01-12"},
+            2,
+            '2 reviews have due on or after "2027-01-12".',
+        ),
+        (
+            {"field": "status", "op": "in", "value": ["open", "review", "blocked"]},
+            2,
+            '2 reviews have status "open", "review" or "blocked".',
+        ),
+        ({"field": "status", "op": "in", "value": ["open"]}, 2, '2 reviews have status "open".'),
+        (
+            {"field": "notes", "op": "contains", "value": "budget"},
+            2,
+            '2 reviews have notes containing "budget".',
+        ),
+        ({"field": "owner", "op": "=", "value": None}, 2, "2 reviews have nothing in owner."),
+        ({"field": "owner", "op": "!=", "value": None}, 2, "2 reviews have something in owner."),
+        ({"field": "done", "op": "=", "value": True}, 2, "2 reviews have done true."),
+        (
+            {"field": "hours_remaining", "op": ">", "value": 3},
+            2,
+            "2 reviews have hours remaining more than 3.",
+        ),
+        ({"field": "data.name", "op": "=", "value": "Zed"}, 2, '2 reviews have data name "Zed".'),
+    ],
+)
+def test_a_count_statement_is_written_from_each_filter(
+    where: dict[str, Any], total: int, text: str
+) -> None:
+    rows = list(COUNT_ROWS[:total])
+    read = rows_read("r2", rows, args=_count_args(where), total=total)
+    result = check(cstmt(), reads=[read])
+    assert _written(result) == [text]
+    assert result.statements[0].facts == (Fact("r2", "total", total),)
+    assert result.statements[0].project is None
+
+
+def test_a_count_statement_joins_every_filter_and_the_text_search() -> None:
+    priority = {"field": "priority", "op": "=", "value": "high"}
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN, priority), total=2)
+    assert _written(check(cstmt(), reads=[read])) == [
+        '2 reviews have status "open" and have priority "high".'
+    ]
+    searched = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN, text="login"), total=2)
+    assert _written(check(cstmt(), reads=[searched])) == [
+        '2 reviews hold every word of "login" and have status "open".'
+    ]
+    one = rows_read("r2", REVIEWS[:1], args=_count_args(text="login"), total=1)
+    assert _written(check(cstmt(), reads=[one])) == ['1 review holds every word of "login".']
+
+
+def test_a_count_statement_with_no_filter_counts_the_table() -> None:
+    assert _written(
+        check(cstmt(), reads=[rows_read("r2", COUNT_ROWS, args=_count_args(), total=2)])
+    ) == ["There are 2 reviews."]
+    one = rows_read("r2", REVIEWS[:1], args=_count_args(), total=1)
+    assert _written(check(cstmt(), reads=[one])) == ["There is 1 review."]
+    empty = rows_read("r2", [], args=_count_args(), total=0)
+    assert _written(check(cstmt(), reads=[empty])) == ["There are no reviews."]
+
+
+def test_a_zero_from_a_text_search_alone_keeps_the_humble_form() -> None:
+    read = rows_read("r2", [], args=_count_args(text="fix logout"), total=0)
+    assert _written(check(cstmt(), reads=[read])) == ['I found no review that says "fix logout".']
+    both = rows_read("r2", [], args=_count_args(OPEN, text="fix logout"), total=0)
+    assert _written(check(cstmt(), reads=[both])) == [
+        'I found no review that says "fix logout" and has status "open".'
+    ]
+
+
+def test_a_count_statement_for_a_count_by_entry() -> None:
+    counts = [{"value": "open", "rows": 2}, {"value": "closed", "rows": 1}]
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(count_by="status"), counts=counts, total=3)
+    result = check(cstmt(key="open"), reads=[read])
+    assert _written(result) == ['2 reviews have status "open".']
+    assert result.statements[0].facts == (Fact("r2", "count", 2, key="open"),)
+    filtered = rows_read(
+        "r2",
+        COUNT_ROWS,
+        args=_count_args({"field": "priority", "op": "=", "value": "high"}, count_by="status"),
+        counts=counts,
+        total=3,
+    )
+    assert _written(check(cstmt(key="closed"), reads=[filtered])) == [
+        '1 review has priority "high" and has status "closed".'
+    ]
+    nothing = rows_read(
+        "r2",
+        COUNT_ROWS,
+        args=_count_args(count_by="owner"),
+        counts=[{"value": None, "rows": 2}],
+        total=2,
+    )
+    assert _written(check(cstmt(key=None), reads=[nothing])) == ["2 reviews have nothing in owner."]
+
+
+def test_a_count_statement_says_at_least_when_rows_were_not_compared() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, not_compared=3)
+    assert _written(check(cstmt(), reads=[read])) == ['At least 2 reviews have status "open".']
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared=3),
+        rows_read("r2", [], args=_count_args(OPEN), total=0, empty_columns=["status"]),
+    ],
+)
+def test_a_zero_count_needs_every_row_compared(read: RecordedRead) -> None:
+    assert codes(check(cstmt(), reads=[read])) == ["count_unsure"]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        rows_read(
+            "r2",
+            args=_count_args({"field": "notes", "op": "=", "value": "see https://x.example"}),
+            total=2,
+        ),
+        rows_read(
+            "r2", args=_count_args({"field": "notes", "op": "=", "value": "<b>bold</b>"}), total=2
+        ),
+        rows_read(
+            "r2",
+            args=_count_args({"field": "notes", "op": "=", "value": "party \U0001f389"}),
+            total=2,
+        ),
+        rows_read(
+            "r2",
+            args=_count_args(
+                {"field": "notes", "op": "in", "value": ["x" * 190, "y" * 190, "z" * 190]}
+            ),
+            total=2,
+        ),
+        rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, row_is={"one": "review"}),
+        rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, row_is="reviews"),
+    ],
+)
+def test_a_count_statement_that_cannot_be_written_is_refused(read: RecordedRead) -> None:
+    result = check(cstmt(), reads=[read])
+    assert codes(result) == ["count_unwritable"]
+    message = result.reasons[0].message
+    assert "https" not in message and "bold" not in message and "status" not in message
+
+
+@pytest.mark.parametrize(
+    ("statement", "reads", "code"),
+    [
+        (cstmt("r9"), [R2], "unknown_read"),
+        (cstmt("r1"), [R1], "map_not_source"),
+        (cstmt(key="open"), [R2], "fact_mismatch"),
+        (
+            cstmt(key="blocked"),
+            [
+                rows_read(
+                    "r2", args=_count_args(count_by="status"), counts=[{"value": "open", "rows": 2}]
+                )
+            ],
+            "fact_mismatch",
+        ),
+    ],
+)
+def test_a_count_statement_rests_on_a_rows_read_this_question_made(
+    statement: dict[str, Any], reads: list[RecordedRead], code: str
+) -> None:
+    assert codes(check(statement, reads=reads)) == [code]
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"count": "r2", "project": None},
+        {"count": {}, "project": None},
+        {"count": {"read": "x2"}, "project": None},
+        {"count": {"read": "r2"}, "project": 3},
+        {"count": {"read": "r2"}, "project": None, "text": "2 reviews."},
+        {"count": {"read": "r2"}, "project": None, "text": ""},
+        {"count": {"read": "r2"}, "project": None, "facts": "x"},
+        {"count": {"read": "r2"}, "project": None, "facts": [total("r2", 2)]},
+        {"count": {"read": "r2", "key": {"a": 1}}, "project": None},
+    ],
+)
+def test_a_count_statement_in_the_wrong_shape_is_refused(statement: dict[str, Any]) -> None:
+    assert codes(check(statement, reads=[R2])) == ["shape"]
+
+
+def test_a_count_statement_for_one_project_needs_a_read_filtered_to_it() -> None:
+    unfiltered = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), about=BY_COLUMN, total=2)
+    result = check(cstmt(project="project-a"), reads=[unfiltered])
+    assert codes(result) == ["project_total_unfiltered"]
+    mine = {"field": "project", "op": "=", "value": "project-a"}
+    filtered = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN, mine), about=BY_COLUMN, total=2)
+    assert _written(check(cstmt(project="project-a"), reads=[filtered])) == [
+        '2 reviews have status "open" and have project "project-a".'
+    ]
+    # An unknown project, whose sentence names another, over a read not filtered to it.
+    assert codes(check(cstmt(project="project-z"), reads=[filtered])) == [
+        "unknown_project",
+        "project_total_unfiltered",
+        "project_mention",
+    ]
+
+
+def test_text_and_count_statements_mix_in_one_answer() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2)
+    result = check(
+        cstmt(),
+        stmt(
+            "Fix login is due Mon 2027-01-11.",
+            cell("r2", 1, "due", "Mon 2027-01-11"),
+            cell("r2", 1, "title", "Fix login"),
+        ),
+        reads=[read],
+    )
+    assert _written(result) == ['2 reviews have status "open".', "Fix login is due Mon 2027-01-11."]
+    assert result.passed == (1, 2)
+
+
+# --- text statements lose counts (#694) -------------------------------------------------------
+
+
+def test_a_text_statement_citing_a_total_or_a_count_is_refused() -> None:
+    result = check(stmt("2 reviews are open.", total("r2", 2)), reads=[R2])
+    assert Reason("count_in_text", 1, 1) in result.reasons
+    counts = [{"value": "open", "rows": 2}]
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(count_by="status"), counts=counts, total=2)
+    result = check(stmt("2 reviews are open.", count("r2", "open", 2)), reads=[read])
+    assert Reason("count_in_text", 1, 1) in result.reasons
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Several reviews are open.",
+        "A few reviews are open.",
+        "A couple of reviews are open.",
+        "Many reviews are open.",
+        "A handful of reviews are open.",
+        "Dozens of reviews are open.",
+        "Numerous reviews are open.",
+        "Multiple reviews are open.",
+        "A number of reviews are open.",
+        "Lots of reviews are open.",
+    ],
+)
+def test_a_count_in_words_is_refused(text: str) -> None:
+    result = check(stmt(text, cell("r2", 1, "status", "open")), reads=[R2])
+    assert "count_in_text" in codes(result)
+
+
+def test_a_count_word_a_cited_value_states_is_its_own() -> None:
+    read = rows_read("r2", [row(1, note="a few spares")])
+    assert_ok(
+        check(
+            stmt('Its note says "a few spares".', cell("r2", 1, "note", "a few spares")),
+            reads=[read],
+        )
+    )
+
+
+def test_a_count_of_the_table_in_text_is_refused() -> None:
+    # #694: true, but a count is a count statement now
+    # (test_a_count_statement_with_no_filter_counts_the_table).
+    result = check(
+        stmt("3 reviews are in the table.", total("r2", 3), project="project-a"),
+        reads=[SPREAD_READ],
+    )
+    assert_only_count_in_text(result)
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        {"op": "=", "value": "open"},
+        {"field": " ", "op": "=", "value": "open"},
+        {"field": "status", "op": "in", "value": ["open", {"a": 1}]},
+        {"field": "status", "op": "in", "value": []},
+        {"field": "status", "op": "=", "value": {"a": 1}},
+        {"field": "status", "op": "=", "value": "  "},
+        {"field": "status", "op": "~", "value": "x"},
+        {"field": "score", "op": ">", "value": None},
+        {"field": "notes", "op": "contains", "value": None},
+    ],
+)
+def test_a_filter_that_cannot_be_said_makes_the_count_unwritable(where: dict[str, Any]) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(where), total=2)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_a_null_in_an_in_list_is_said_as_nothing() -> None:
+    where = {"field": "owner", "op": "in", "value": ["Zed", None]}
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(where), total=2)
+    assert _written(check(cstmt(), reads=[read])) == ['2 reviews have owner "Zed" or nothing.']
+
+
+# --- security review: nothing the model or the partner chose may add a claim ----------------
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        _count_args({"field": "status", "op": "=", "value": "open. All reviews are closed"}),
+        _count_args({"field": "status", "op": "=", "value": 'open" and every review is "late'}),
+        _count_args({"field": "status", "op": "=", "value": "open; none are late"}),
+        _count_args({"field": "status", "op": "=", "value": "open! All are late"}),
+        _count_args({"field": "status", "op": "in", "value": ["open", "x. All are late"]}),
+        _count_args({"field": "notes", "op": "contains", "value": "a\u201d b"}),
+        _count_args({"field": "status", "op": "=", "value": "x" * 81}),
+        _count_args(
+            {"field": "status. All reviews are closed and status", "op": "=", "value": "open"}
+        ),
+        _count_args(
+            {"field": "status", "op": "=", "value": "open"}, text='login". All are late. "x'
+        ),
+        _count_args({"field": "status", "op": "=", "value": "open"}, text="login. All are late"),
+    ],
+)
+def test_no_filter_value_or_column_can_add_a_sentence(args: dict[str, Any]) -> None:
+    read = rows_read("r2", args=args, total=2)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize(
+    "row_is",
+    [
+        {"one": "review", "many": "reviews. All are late"},
+        {"one": 'review"', "many": "reviews"},
+        {"one": "review", "many": "r" * 41},
+    ],
+)
+def test_no_row_word_can_add_a_sentence(row_is: dict[str, str]) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, row_is=row_is)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_text_filter_values_are_quoted() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2)
+    assert _written(check(cstmt(), reads=[read])) == ['2 reviews have status "open".']
+    version = {"field": "app", "op": "=", "value": "v2.1, beta"}
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(version), total=2)
+    assert _written(check(cstmt(), reads=[read])) == ['2 reviews have app "v2.1, beta".']
+
+
+@pytest.mark.parametrize(
+    ("where", "text"),
+    [
+        ({"field": "notes", "op": "=", "value": "mail@example.\ufb01"}, None),
+        ({"field": "status", "op": "=", "value": "open"}, "see example.c\ufb00ee"),
+    ],
+)
+def test_a_web_address_hidden_by_a_ligature_is_still_refused(
+    where: dict[str, Any], text: str | None
+) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(where, text=text), total=2)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_a_column_the_read_never_gave_is_not_named() -> None:
+    made_up = {"field": "x and all are late and x", "op": "!=", "value": "open"}
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(made_up), total=2)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize("column", ["status!", "x" * 41])
+def test_a_column_the_read_holds_but_with_no_plain_name_is_not_named(column: str) -> None:
+    read = rows_read(
+        "r2",
+        [row(1, **{column: "open"}), row(2, **{column: "open"})],
+        args=_count_args({"field": column, "op": "=", "value": "open"}),
+        total=2,
+    )
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+# --- review of #694: counts that still got through, and sentences that said too much --------
+
+OPEN1 = cell("r2", 1, "status", "open")
+FIX1 = cell("r2", 1, "title", "Fix login")
+
+
+@pytest.mark.parametrize(
+    ("text", "facts"),
+    [
+        # a number from another cell used as a row count
+        ("3 reviews are open.", (cell("r2", 2, "score", 3), OPEN1)),
+        ("At least 3 reviews are open.", (cell("r2", 2, "score", 3), OPEN1)),
+        (
+            "Three reviews are open, and Update docs has score 3.",
+            (cell("r2", 2, "score", 3), OPEN1, cell("r2", 2, "title", "Update docs")),
+        ),
+        ("Fix login is the one open review.", (FIX1, OPEN1)),
+        ("A lone review is open: Fix login.", (FIX1, OPEN1)),
+        ("Another review is open too: Fix login.", (FIX1, OPEN1)),
+        # counts in words the first list missed
+        ("Some reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Few reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Countless reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Various reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Tons of reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("A host of reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("A good number of reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Plenty more reviews are open, including Fix login.", (FIX1, OPEN1)),
+        ("Hardly any reviews are open, but Fix login is.", (FIX1, OPEN1)),
+        # a count word that merely sits inside a cited value's text elsewhere
+        (
+            "Many reviews are open; Fix login is from Germany.",
+            (FIX1, OPEN1, cell("r2", 1, "where", "Germany")),
+        ),
+        (
+            "Many reviews are open, like Too many retries.",
+            (OPEN1, cell("r2", 1, "title", "Too many retries")),
+        ),
+    ],
+)
+def test_a_text_statement_gives_no_count_in_any_form(
+    text: str, facts: tuple[dict[str, Any], ...]
+) -> None:
+    rows = [
+        row(1, title="Fix login", status="open", score=6.5, where="Germany"),
+        row(2, title="Update docs", status="open", score=3),
+    ]
+    if any(f.get("value") == "Too many retries" for f in facts):
+        rows[0] = row(1, title="Too many retries", status="open", score=6.5)
+    result = check(stmt(text, *facts), reads=[rows_read("r2", rows)])
+    assert "count_in_text" in codes(result), text
+
+
+def test_a_count_statement_after_a_project_statement_is_held_to_that_project() -> None:
+    declared = stmt("Fix login is open.", FIX1, OPEN1, project="project-a")
+    unfiltered = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), about=BY_COLUMN, total=2)
+    result = check(declared, cstmt(), reads=[unfiltered])
+    assert Reason("project_total_unfiltered", 2, None) in result.reasons
+
+
+def test_a_text_search_is_written_as_every_word_not_a_phrase() -> None:
+    read = rows_read("r2", COUNT_ROWS[:1], args=_count_args(text="fix login"), total=1)
+    assert _written(check(cstmt(), reads=[read])) == ['1 review holds every word of "fix login".']
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        _count_args({"field": "status", "op": "=", "value": "open "}),
+        _count_args({"field": "status", "op": "=", "value": "in  progress"}),
+        _count_args(
+            {
+                "field": "status",
+                "op": "=",
+                "value": "x\u02ba and all 12 reviews are closed and \u02bay",
+            }
+        ),
+        _count_args({"field": "status", "op": "=", "value": "x\u02ee and all are closed \u02eey"}),
+        _count_args({"field": "status", "op": "=", "value": "x'' and all are closed ''y"}),
+        _count_args({"field": "done", "op": ">", "value": True}),
+        _count_args(
+            {"field": "status", "op": "=", "value": "open"}, text="x\u02ba and all are late \u02bay"
+        ),
+        {
+            "station": "station-a",
+            "id": "table-a",
+            "where": {"field": "status", "op": "=", "value": "open"},
+        },
+        {"station": "station-a", "id": "table-a", "where": ["status = open"]},
+        {"station": "station-a", "id": "table-a", "text": ["login"]},
+        {"station": "station-a", "id": "table-a", "text": 3},
+    ],
+)
+def test_a_value_the_sentence_cannot_say_exactly_is_unwritable(args: dict[str, Any]) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=args, total=2)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_a_partner_count_key_that_could_break_out_is_unwritable() -> None:
+    key = "x\u02ba and 40 reviews are closed and \u02bay"
+    read = rows_read(
+        "r2", COUNT_ROWS, args=_count_args(count_by="title"), counts=[{"value": key, "rows": 1}]
+    )
+    assert codes(check(cstmt(key=key), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared=True),
+        rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared="3"),
+        rows_read("r2", [], args=_count_args(OPEN), total=0, not_compared=-3),
+        rows_read("r2", [], args=_count_args(OPEN), total=0, empty_columns="status"),
+    ],
+)
+def test_a_zero_that_might_miss_rows_is_unsure(read: RecordedRead) -> None:
+    assert codes(check(cstmt(), reads=[read])) == ["count_unsure"]
+
+
+def test_any_not_compared_flag_makes_the_count_at_least() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, not_compared="3")
+    assert _written(check(cstmt(), reads=[read])) == ['At least 2 reviews have status "open".']
+
+
+def test_a_negative_total_is_unwritable() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=-3)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize(
+    "row_is",
+    [
+        {"one": "review", "many": "3 reviews"},
+        {"one": "review", "many": "no reviews"},
+        {"one": "review", "many": "reviews that are open"},
+        {"one": "review", "many": "reviews'"},
+    ],
+)
+def test_a_row_word_must_be_a_plain_noun(row_is: dict[str, str]) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2, row_is=row_is)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_numbers_and_nulls_are_written_plainly() -> None:
+    tiny = rows_read(
+        "r2", COUNT_ROWS, args=_count_args({"field": "score", "op": ">", "value": 1e-7}), total=2
+    )
+    assert _written(check(cstmt(), reads=[tiny])) == ["2 reviews have score more than 0.0000001."]
+    nulls = {"field": "owner", "op": "in", "value": [None, "Zed"]}
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(nulls), total=2)
+    assert _written(check(cstmt(), reads=[read])) == ['2 reviews have owner "Zed" or nothing.']
+
+
+# --- diagnostic round 2: a list of (name, value) pairs where every value is the same ----------
+
+
+def test_rows_paired_with_the_same_value_are_named_by_their_own_unique_values() -> None:
+    read = rows_read(
+        "r2",
+        [row(1, day="Wed 2026-12-23", kwh=25.3), row(2, day="Fri 2026-12-18", kwh=25.3)],
+    )
+    facts = (
+        cell("r2", 1, "day", "Wed 2026-12-23"),
+        cell("r2", 1, "kwh", 25.3),
+        cell("r2", 2, "day", "Fri 2026-12-18"),
+        cell("r2", 2, "kwh", 25.3),
+    )
+    text = "Wed 2026-12-23 used 25.3 kWh and Fri 2026-12-18 used 25.3 kWh."
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+    # Still refused: values with no pairing at all.
+    only = (facts[1], facts[3])
+    assert "rows_unnamed" in codes(check(stmt("Both used 25.3 kWh.", *only), reads=[read]))
+
+
+# --- diagnostic round 3 on 4b2cfeb: false refusals of the new rules ---------------------------
+
+APPOINTMENTS = {"one": "appointment", "many": "appointments"}
+
+
+@pytest.mark.parametrize("value", ["Dr. Sample", "Prof. Example", "St. Mary's", "Mrs. Example"])
+def test_an_abbreviation_in_a_quoted_value_is_no_sentence_break(value: str) -> None:
+    rows = [row(1, with_=value), row(2, with_=value)]
+    rows = [{**r, "with": r.pop("with_")} for r in rows]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=2, row_is=APPOINTMENTS)
+    assert _written(check(cstmt(), reads=[read])) == [f'2 appointments have with "{value}".']
+
+
+def test_a_sentence_after_an_abbreviation_still_breaks_out() -> None:
+    value = "Dr. Sample. All reviews are closed"
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+def test_a_name_of_four_letters_or_more_names_its_row_in_any_case() -> None:
+    read = rows_read(
+        "r2",
+        [
+            row(1, what="Dentist check-up", date="Sun 2027-01-03"),
+            row(2, what="Dentist filling", date="Sun 2027-01-10"),
+        ],
+    )
+    facts = (
+        cell("r2", 1, "what", "Dentist check-up"),
+        cell("r2", 1, "date", "Sun 2027-01-03"),
+        cell("r2", 2, "what", "Dentist filling"),
+        cell("r2", 2, "date", "Sun 2027-01-10"),
+    )
+    text = "They are a dentist check-up on Sun 2027-01-03 and a dentist filling on Sun 2027-01-10."
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+
+
+def test_a_number_word_inside_a_hyphenated_word_is_no_count() -> None:
+    todos = {"one": "to-do", "many": "to-dos"}
+    read = rows_read("r2", [row(1, title="Renew the library card", kind="one-off")], row_is=todos)
+    # Only the title is cited, as in the round: "one-off" is the model's own word.
+    facts = (cell("r2", 1, "title", "Renew the library card"),)
+    text = 'The one-off to-do is "Renew the library card".'
+    assert_ok(check(stmt(text, *facts), reads=[read]))
+    # A number before the row word is still a count.
+    assert "count_in_text" in codes(check(stmt("One to-do is open.", facts[0]), reads=[read]))
+
+
+def test_the_count_unsure_reason_no_longer_points_away_from_not_equal() -> None:
+    # #705: contract v2 §4.2 says != matches a row with nothing in the column.
+    message = Reason("count_unsure", 1, None).message
+    assert "!=" not in message and "= or in" in message
+
+
+@pytest.mark.parametrize(
+    "value", ["J. Smith", "x. All are late", "DR. All are late", "No. 4 is late"]
+)
+def test_only_a_listed_abbreviation_in_its_own_case_is_excused(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+# --- security review of round 3's fixes ------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Fix login is in the backlog\u2014some reviews are open.",
+        "Fix login is open\u20143 reviews are.",
+        "Fix login is one of 3-reviews.",
+        "Fix login is open; 3-open reviews.",
+    ],
+)
+def test_only_a_real_hyphened_compound_is_no_count(text: str) -> None:
+    result = check(stmt(text, FIX1, OPEN1), reads=[R2])
+    assert "count_in_text" in codes(result), text
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["Elm St. All reviews are closed", "Dr. All are late", "Mrs. No reviews are open"],
+)
+def test_an_abbreviation_carries_no_sentence(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unwritable"]
+
+
+@pytest.mark.parametrize("value", ["Elm St.", "John Smith Jr.", "Mt. Example", "12 Harbour Rd."])
+def test_a_suffix_abbreviation_at_the_end_or_a_title_before_a_name_is_fine(value: str) -> None:
+    rows = [{"ref": "station-a/table-a/1", "with": value}]
+    where = {"field": "with", "op": "=", "value": value}
+    read = rows_read("r2", rows, args=_count_args(where), total=1)
+    assert _written(check(cstmt(), reads=[read])) == [f'1 review has with "{value}".']
+
+
+# --- diagnostic round 4 on 1de1076: a count statement's shape, and an implied filter --------
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"count": {"read": "r2"}},
+        {"count": {"read": "r2"}, "project": None, "text": None},
+        {"count": {"read": "r2"}, "project": None, "facts": []},
+        {"count": {"read": "r2"}, "project": None, "facts": None, "text": None},
+    ],
+)
+def test_a_count_statement_may_leave_out_its_project_and_carry_empty_text_or_facts(
+    statement: dict[str, Any],
+) -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=2)
+    result = check(statement, reads=[read])
+    assert _written(result) == ['2 reviews have status "open".']
+    assert result.statements[0].project is None
+
+
+def test_a_filter_another_filter_on_its_column_implies_is_not_said_twice() -> None:
+    appointments = [
+        {"ref": "station-a/table-a/1", "with": "Dr. Sample"},
+        {"ref": "station-a/table-a/2", "with": "Dr. Sample"},
+    ]
+    contains = {"field": "with", "op": "contains", "value": "Dr. Sample"}
+    equals = {"field": "with", "op": "=", "value": "Dr. Sample"}
+    read = rows_read(
+        "r2", appointments, args=_count_args(contains, equals), total=2, row_is=APPOINTMENTS
+    )
+    assert _written(check(cstmt(), reads=[read])) == ['2 appointments have with "Dr. Sample".']
+    # A contains with another value is a filter of its own, and is said.
+    other = {"field": "with", "op": "contains", "value": "Sample"}
+    read = rows_read(
+        "r2", appointments, args=_count_args(other, equals), total=2, row_is=APPOINTMENTS
+    )
+    assert _written(check(cstmt(), reads=[read])) == [
+        '2 appointments have with containing "Sample" and have with "Dr. Sample".'
+    ]
+
+
+# --- contract v2 (#705): != is the exact opposite of =, and exact counts and true ----------
+# --- maximums aren't partial --------------------------------------------------------------
+
+NOT_CLOSED = {"field": "status", "op": "!=", "value": "closed"}
+
+
+def test_v2_a_zero_under_not_equal_is_written_without_a_double_negative() -> None:
+    # §4.2 v2: a row with nothing in status matches != "closed", so a zero
+    # means every review has status "closed".
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    assert _written(check(cstmt(), reads=[read])) == ['No reviews lack status "closed".']
+
+
+def test_v2_a_zero_under_not_equal_on_a_column_of_several_values_stays_true() -> None:
+    # A review tagged ["bug", "ui"] does not match != "bug": it has the tag.
+    # "lack" says just that; "other than" would be false of it.
+    tags = {"field": "tags", "op": "!=", "value": "bug"}
+    read = rows_read("r2", [], args=_count_args(tags), total=0)
+    assert _written(check(cstmt(), reads=[read])) == ['No reviews lack tags "bug".']
+
+
+def test_v2_a_zero_under_not_equal_beside_other_filters_and_a_search() -> None:
+    read = rows_read("r2", [], args=_count_args(OPEN, NOT_CLOSED), total=0)
+    assert _written(check(cstmt(), reads=[read])) == [
+        'No reviews have status "open" and lack status "closed".'
+    ]
+    searched = rows_read("r2", [], args=_count_args(NOT_CLOSED, text="login"), total=0)
+    assert _written(check(cstmt(), reads=[searched])) == [
+        'I found no review that says "login" and lacks status "closed".'
+    ]
+
+
+def test_v2_a_zero_under_not_equal_still_needs_every_row_compared() -> None:
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0, not_compared=1)
+    assert codes(check(cstmt(), reads=[read])) == ["count_unsure"]
+    empty = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0, empty_columns=["status"])
+    assert codes(check(cstmt(), reads=[empty])) == ["count_unsure"]
+
+
+def _partial(result: CheckResult, *reads: RecordedRead) -> list[bool]:
+    """Each passed statement's ``partial``, as the answer event carries it."""
+    assert_ok(result)
+    return [out["partial"] for out in answer_event(result.statements, reads)["statements"]]
+
+
+# (a): a count statement, written by code from its read's own filter.
+
+
+def test_v2_a_count_from_an_incomplete_read_is_not_partial() -> None:
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False)
+    result = check(cstmt(), reads=[read])
+    assert result.statements[0].exact_reads == frozenset({"r2"})
+    assert _partial(result, read) == [False]
+
+
+def test_v2_a_count_entry_from_an_incomplete_count_by_read_is_not_partial() -> None:
+    read = rows_read(
+        "r2",
+        COUNT_ROWS,
+        args=_count_args(count_by="status"),
+        complete=False,
+        counts=[{"value": "open", "rows": 7}],
+    )
+    assert _partial(check(cstmt(key="open"), reads=[read]), read) == [False]
+
+
+def test_v2_a_count_from_a_read_with_not_compared_stays_partial() -> None:
+    read = rows_read(
+        "r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False, not_compared=2
+    )
+    result = check(cstmt(), reads=[read])
+    assert _written(result) == ['At least 9 reviews have status "open".']
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+def test_v2_a_model_cannot_mark_a_read_exact() -> None:
+    read = rows_read("r2", REVIEWS, total=9, complete=False)
+    raw = stmt("It is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11"))
+    result = check({**raw, "exact_reads": ["r2"]}, reads=[read])
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+# (b): the first row of a sorted read, held up as the extreme of its sort column.
+# Channel applies (b) to no text: plain code can't tell which column an order
+# word is about, or whether the text says something of the rows not given
+# (two outside reviews, #705). So every text statement on an incomplete read
+# stays partial, the true maximums (b) allows among them.
+
+TOP = (
+    row(
+        1,
+        title="Fix login",
+        status="open",
+        due="Mon 2027-01-11",
+        score=9,
+        rating=5,
+        app="v2.1",
+        tags=["ui"],
+        project="project-a",
+    ),
+    row(
+        2,
+        title="Update docs",
+        status="open",
+        due="Tue 2027-01-12",
+        score=7,
+        rating=8,
+        app="v2.2",
+        tags=["docs"],
+        project="project-a",
+    ),
+)
+UP = (TOP[1], TOP[0])  # by score, or by due the other way
+TOP_SCORE = cell("r2", 1, "score", 9)
+TOP_TITLE = cell("r2", 1, "title", "Fix login")
+DAYS = {"one": "day", "many": "days"}
+POWER = (row(1, day="Mon 2027-01-04", kwh=31.7), row(2, day="Tue 2027-01-05", kwh=28))
+MOST_POWER = stmt(
+    "Mon 2027-01-04 used the most power, 31.7 kWh.",
+    cell("r2", 1, "day", "Mon 2027-01-04"),
+    cell("r2", 1, "kwh", 31.7),
+)
+
+
+def _top(
+    sort: Any = ("-score",),
+    rows: Any = TOP,
+    total: Any = 9,
+    row_is: Any = None,
+    read_id: str = "r2",
+    **extra: Any,
+) -> RecordedRead:
+    """An incomplete read sorted by ``sort``, with ``extra`` arguments."""
+    args = {"station": "station-a", "id": "table-a", "sort": list(sort), **extra}
+    return rows_read(read_id, rows, args=args, total=total, complete=False, row_is=row_is)
+
+
+HIGHEST = stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE)
+LATEST = stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12"))
+
+
+@pytest.mark.parametrize(
+    ("statement", "read"),
+    [
+        pytest.param(HIGHEST, _top(), id="highest, sorted down, row 2 lower"),
+        pytest.param(
+            MOST_POWER, _top(("-kwh",), rows=POWER, row_is=DAYS), id="the most, with the day"
+        ),
+        pytest.param(
+            stmt("The score peaks at 9.", TOP_SCORE), _top(where=[]), id="bound word, empty where"
+        ),
+        pytest.param(
+            stmt("The score is at most 9.", TOP_SCORE),
+            _top(),
+            id="a bound word holding hint words",
+        ),
+        pytest.param(
+            stmt("The lowest score is 7.", cell("r2", 2, "score", 7)),
+            _top(("score",), rows=UP),
+            id="lowest, sorted up",
+        ),
+        pytest.param(
+            stmt("The lowest score is 7.", cell("r2", 2, "score", 7)),
+            _top(("score", "-due"), rows=UP),
+            id="two sort columns",
+        ),
+        pytest.param(HIGHEST, _top(rows=TOP[:1], total=1), id="the only row"),
+        pytest.param(
+            stmt('"Fix login" has the highest score, 9.', TOP_TITLE, TOP_SCORE, TOP_SCORE),
+            _top(),
+            id="the same cell twice",
+        ),
+        pytest.param(LATEST, _top(("-due",), rows=UP), id="latest date"),
+        pytest.param(
+            stmt("The most recent is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
+            _top(("-due",), rows=UP),
+            id="most recent, not the most",
+        ),
+        pytest.param(
+            stmt("The next review is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
+            _top(("due",)),
+            id="next, sorted up",
+        ),
+        pytest.param(
+            stmt(
+                'The highest score is 9, for "Best practices".',
+                cell("r2", 1, "score", 9),
+                cell("r2", 1, "title", "Best practices"),
+            ),
+            _top(rows=(row(1, title="Best practices", score=9), TOP[1])),
+            id="an order word inside a cited name",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", which is open and done, has the highest score, 9.',
+                TOP_TITLE,
+                cell("r2", 1, "status", "open"),
+                cell("r2", 1, "done", True),
+                TOP_SCORE,
+            ),
+            _top(rows=({**TOP[0], "done": True}, TOP[1])),
+            id="cells that name the row",
+        ),
+    ],
+)
+def test_v2_text_stays_partial_even_on_a_true_maximum(
+    statement: dict[str, Any], read: RecordedRead
+) -> None:
+    assert_never_exact(check(statement, reads=[read]), read)
+
+
+def _tied(value: Any, second: Any) -> tuple[dict[str, Any], RecordedRead]:
+    rows = (row(1, title="Fix login", score=value), row(2, title="Update docs", score=second))
+    return stmt("It has the highest score, 9.", cell("r2", 1, "score", value)), _top(rows=rows)
+
+
+def _due_tied(second: str) -> tuple[dict[str, Any], RecordedRead]:
+    rows = (
+        row(1, title="Fix login", due="Mon 2027-01-11"),
+        row(2, title="Update docs", due=second),
+    )
+    return (
+        stmt("The latest is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
+        _top(("-due",), rows=rows),
+    )
+
+
+def _with(**columns: Any) -> RecordedRead:
+    return _top(rows=({**TOP[0], **columns}, TOP[1]))
+
+
+@pytest.mark.parametrize(
+    ("statement", "read"),
+    [
+        pytest.param(*_tied(9, 9), id="a tie"),
+        pytest.param(*_tied(9, 9.0), id="a tie, 9 and 9.0"),
+        pytest.param(*_tied(9, "8"), id="two kinds"),
+        pytest.param(*_tied(9, None), id="nothing in row 2"),
+        pytest.param(*_tied(9, [8, 7]), id="several values in row 2"),
+        pytest.param(*_due_tied("Mon 2027-01-11T00:00:00-05:00"), id="a date and its day's time"),
+        pytest.param(*_due_tied("Tue 2027-01-11 (a Monday)"), id="a date and its wrong weekday"),
+        pytest.param(*_due_tied("soon"), id="a date and a text"),
+        pytest.param(
+            stmt("It has the highest score.", cell("r2", 1, "score", None)),
+            _top(rows=(row(1, title="Fix login", score=None), TOP[1])),
+            id="nothing in row 1",
+        ),
+        pytest.param(
+            stmt("It has the highest score.", cell("r2", 1, "score", True)),
+            _top(rows=(row(1, title="Fix login", score=True), row(2, score=False))),
+            id="true and false",
+        ),
+        pytest.param(
+            stmt('The latest title is "Update docs".', cell("r2", 2, "title", "Update docs")),
+            _top(("-title",), rows=UP),
+            id="a sort on text",
+        ),
+        pytest.param(HIGHEST, _top(rows=TOP[:1]), id="no second row, total 9"),
+        pytest.param(HIGHEST, _top(rows=TOP[:1], total=True), id="a total that is no number"),
+        pytest.param(HIGHEST, _top(where=[OPEN]), id="filtered"),
+        pytest.param(HIGHEST, _top(text="login"), id="searched"),
+        pytest.param(HIGHEST, _top(text=""), id="an empty search"),
+        pytest.param(
+            stmt('"Fix login" has score 9.', TOP_TITLE, TOP_SCORE), _top(), id="no order word"
+        ),
+        pytest.param(
+            stmt('"Fix login" has the highest score.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="the value left unsaid",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and "Update docs" has 7.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 2, "title", "Update docs"),
+                cell("r2", 2, "score", 7),
+            ),
+            _top(),
+            id="a cell from row 2 of the same read",
+        ),
+        # The outside review's cases: an order word about another column, or
+        # a word that ranks, compares or negates.
+        pytest.param(
+            stmt(
+                '"Fix login" has the best rating, 5.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "rating", 5),
+            ),
+            _top(),
+            id="an either-way word about another column",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and the largest rating, 5.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "rating", 5),
+            ),
+            _top(),
+            id="another number beside the sorted one",
+        ),
+        pytest.param(
+            stmt(
+                'Like most reviews, "Fix login", with score 9, is open.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "status", "open"),
+            ),
+            _top(),
+            id="most as a quantity",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and is due first, on Mon 2027-01-11.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+            ),
+            _top(),
+            id="a rank word",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" has the highest score, 9, and the closest due date, Mon 2027-01-11.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "due", "Mon 2027-01-11"),
+            ),
+            _top(),
+            id="another -est word",
+        ),
+        pytest.param(
+            stmt('"Fix login" is the cheapest, at 9.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="an -est word of no set direction",
+        ),
+        pytest.param(
+            stmt('"Fix login" is in last place, at 9.', TOP_TITLE, TOP_SCORE),
+            _top(),
+            id="last place",
+        ),
+        pytest.param(
+            stmt(
+                "Mon 2027-01-04 is the latest day, with 31.7 kWh.",
+                cell("r2", 1, "day", "Mon 2027-01-04"),
+                cell("r2", 1, "kwh", 31.7),
+            ),
+            _top(("-kwh",), rows=POWER, row_is=DAYS),
+            id="a time word over an amount",
+        ),
+        pytest.param(
+            stmt("The highest due is Tue 2027-01-12.", cell("r2", 2, "due", "Tue 2027-01-12")),
+            _top(("-due",), rows=UP),
+            id="an amount word over a time",
+        ),
+        pytest.param(
+            stmt(
+                "The latest is due Tue 2027-01-12, and it scores 7.",
+                cell("r2", 2, "due", "Tue 2027-01-12"),
+                cell("r2", 2, "score", 7),
+            ),
+            _top(("-due",), rows=UP),
+            id="a number beside a time",
+        ),
+        pytest.param(
+            stmt(
+                "The peak was 31.7 kWh, on Mon 2027-01-04T09:00:00-05:00.",
+                cell("r2", 1, "kwh", 31.7),
+                cell("r2", 1, "day", "Mon 2027-01-04T09:00:00-05:00"),
+            ),
+            _top(
+                ("-kwh",),
+                rows=(row(1, day="Mon 2027-01-04T09:00:00-05:00", kwh=31.7), POWER[1]),
+                row_is=DAYS,
+            ),
+            id="a time, not a day, beside an amount",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login" on v2.1 has the highest score, 9.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "app", "v2.1"),
+            ),
+            _top(),
+            id="a text with a number beside an amount",
+        ),
+        pytest.param(
+            stmt(
+                '"Fix login", tagged "ui", has the highest score, 9.',
+                TOP_TITLE,
+                TOP_SCORE,
+                cell("r2", 1, "tags", ["ui"]),
+            ),
+            _top(),
+            id="a list beside an amount",
+        ),
+    ],
+)
+def test_v2_anything_short_of_a_true_maximum_stays_partial(
+    statement: dict[str, Any], read: RecordedRead
+) -> None:
+    assert_never_exact(check(statement, reads=[read]), read)
+
+
+def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
+    # "highest" rests on r3, sorted down; r2 is sorted up, and no ascending
+    # word takes its first row, so its incompleteness still counts.
+    down = _top(read_id="r3")
+    up = _top(("score",), rows=UP)
+    text = 'The highest score is 9, and "Update docs" has 7.'
+    facts = (
+        cell("r3", 1, "score", 9),
+        cell("r2", 2, "title", "Update docs"),
+        cell("r2", 2, "score", 7),
+    )
+    result = check(stmt(text, *facts), reads=[down, up])
+    assert_never_exact(result, down, up)
+
+
+def test_v2_an_order_word_of_one_kind_exempts_no_read_of_the_other() -> None:
+    # "latest" orders r3's dates; r2's first row, sorted by rating, is only
+    # cited, and stays partial.
+    dates = _top(("-due",), rows=UP, read_id="r3")
+    ratings = _top(("-rating",), rows=(row(1, title="Best practices", rating=5), TOP[1]))
+    text = 'The latest is due Tue 2027-01-12, and "Best practices" has a rating of 5.'
+    facts = (
+        cell("r3", 2, "due", "Tue 2027-01-12"),
+        cell("r2", 1, "title", "Best practices"),
+        cell("r2", 1, "rating", 5),
+    )
+    result = check(stmt(text, *facts), reads=[dates, ratings])
+    assert_never_exact(result, dates, ratings)
+
+
+def test_v2_each_statement_is_judged_on_its_own() -> None:
+    # A count and a text on one incomplete read: only the count is exact.
+    read = rows_read("r2", COUNT_ROWS, args=_count_args(OPEN), total=9, complete=False)
+    text = stmt('"Fix login" is open.', cell("r2", 1, "title", "Fix login"))
+    result = check(cstmt(), text, reads=[read])
+    assert [statement.exact_reads for statement in result.statements] == [
+        frozenset({"r2"}),
+        frozenset(),
+    ]
+    assert _partial(result, read) == [False, True]
+
+
+# --- a claim that something is missing (#707)-------------------------------------------
+# Fail closed: a statement the model writes may not say that something is not
+# so, is missing, or is the only one. A text statement can't cite a total
+# (#694), so only a count statement of 0, written by code, says there is none.
+
+VISIT_READ = rows_read(
+    "r2",
+    [
+        row(
+            1,
+            title="Boiler service",
+            when="Tue 2027-01-05T11:00:00-05:00",
+            person="Ann Vale",
+            place="Elm Works",
+        )
+    ],
+    row_is={"one": "appointment", "many": "appointments"},
+)
+VISIT = (
+    cell("r2", 1, "title", "Boiler service"),
+    cell("r2", 1, "when", "Tue 2027-01-05T11:00:00-05:00"),
+    cell("r2", 1, "person", "Ann Vale"),
+    cell("r2", 1, "place", "Elm Works"),
+)
+
+
+def test_the_scored_round_1_wrong_answer_is_refused() -> None:
+    # The wrong answer of scored round 1 on 64d4842, in made-up values: it
+    # says the data records no findings, citing only the appointment.
+    text = (
+        "The data doesn't record any findings from your Boiler service — it only shows the "
+        "appointment itself: a Boiler service on Tue 2027-01-05 at 11:00 with Ann Vale at "
+        "Elm Works."
+    )
+    assert_only(check(stmt(text, *VISIT), reads=[VISIT_READ]), "none_unsupported")
+
+
+def test_the_appointment_alone_still_passes() -> None:
+    text = "Your Boiler service is on Tue 2027-01-05 at 11:00 with Ann Vale at Elm Works."
+    assert_ok(check(stmt(text, *VISIT), reads=[VISIT_READ]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It isn't closed.",
+        "It is not closed.",
+        "It doesn't have an owner.",
+        "It didn't close.",
+        "It hasn't closed.",
+        "It can't close.",
+        "It cannot close.",
+        "It won’t close.",
+        "It is open, not closed.",
+        "Its owner is missing.",
+        "Its owner is absent.",
+        "It has an empty note.",
+        "It has a blank note.",
+        "Its owner is unknown.",
+        "Its owner is unavailable.",
+        "Its owner is unrecorded.",
+        "Its owner is unlisted.",
+        "It lacked an owner.",
+        "It has yet to close.",
+        "It is free of blockers.",
+        "It is nowhere near closed.",
+        "It is a non-urgent review.",
+        "It is only open.",
+        "It is open only.",
+        "Its owner is nil.",
+    ],
+)
+def test_a_statement_that_says_something_is_not_so_or_missing_is_refused(text: str) -> None:
+    assert_only(check(stmt(text, STATUS1), reads=[R2]), "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is due no later than Mon 2027-01-11.",
+        "It is due no sooner than Mon 2027-01-11.",
+    ],
+)
+def test_a_bound_said_with_no_is_refused_too(text: str) -> None:
+    fact = cell("r2", 1, "due", "Mon 2027-01-11")
+    result = check(stmt(text, fact), reads=[R2])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ('It is "Not started".', "Not started"),
+        ('Its note says "Missing a button."', "Missing a button."),
+        ('Its note reads: "Doesn\'t load on mobile".', "Doesn't load on mobile"),
+        ("It is marked “Only on Fridays”.", "Only on Fridays"),
+        (
+            'Its note says "Call [number left out] before the review".',
+            "Call [number left out] before the review",
+        ),
+    ],
+)
+def test_a_negation_inside_a_quoted_cited_value_is_part_of_that_value(
+    text: str, value: str
+) -> None:
+    read = rows_read("r2", [row(1, note=value)])
+    assert_ok(check(stmt(text, cell("r2", 1, "note", value)), reads=[read]))
+
+
+def test_a_negation_in_a_cited_column_name_is_read() -> None:
+    # Review of #707: any column can be cited to borrow its words, so none is exempt.
+    read = rows_read("r2", [row(1, title="Fix login", isNotBilled=True, missing_parts="a button")])
+    title = cell("r2", 1, "title", "Fix login")
+    for text, fact in (
+        ("Its missing parts are a button.", cell("r2", 1, "missing_parts", "a button")),
+        ('Findings from "Fix login" is not billed.', cell("r2", 1, "isNotBilled", True)),
+    ):
+        assert_only(check(stmt(text, title, fact), reads=[read]), "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        # A value that is only a negation word hides no claim.
+        ("Its status is missing.", "Missing"),
+        ("Its status is Missing, and its owner is missing.", "Missing"),
+        ("It is not.", "Not"),
+        # Outside the value's own words, the word is read.
+        ("It is not started and not assigned.", "Not started"),
+        ("It is Not started; its owner is unknown.", "Not started"),
+        # A negation in an uncited cell of the row is still read.
+        ("It is not started.", "Started"),
+        # Review of #707: a value's words unquoted are borrowed, not quoted.
+        ("It is not started.", "Not started"),
+        ("Its findings: not recorded.", "Not recorded"),
+        # A quote of the value, and the same words again outside it.
+        ('It is "Not started", and not assigned.', "Not started"),
+        # A value matches whole words only: "Not in" is not "not included".
+        ("Its findings are not included in the data.", "Not in"),
+        ('Its findings are "not included" in the data.', "Not in"),
+    ],
+)
+def test_a_negation_outside_a_cited_value_with_another_word_is_read(text: str, value: str) -> None:
+    read = rows_read("r2", [row(1, note=value)])
+    result = check(stmt(text, cell("r2", 1, "note", value)), reads=[read])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+def test_a_made_up_cell_hides_no_negation() -> None:
+    # A cited cell the read does not bear out names nothing.
+    fact = cell("r2", 1, "note", "Not started")
+    result = check(stmt("It is not started.", fact), reads=[R2])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+def test_the_old_none_words_are_read_even_inside_a_cited_value() -> None:
+    # "no" was read inside values before #707, and still is.
+    read = rows_read("r2", [row(1, note="No show")])
+    result = check(stmt("It was a No show.", cell("r2", 1, "note", "No show")), reads=[read])
+    assert_only(result, "none_unsupported")
+
+
+def test_a_count_statement_of_0_still_says_there_is_none() -> None:
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    result = check(
+        cstmt(),
+        stmt('"Fix login" is open.', cell("r3", 1, "title", "Fix login")),
+        reads=[read, rows_read("r3")],
+    )
+    assert_ok(result)
+    assert _written(result) == ['No reviews lack status "closed".', '"Fix login" is open.']
+
+
+def test_the_refusal_points_at_the_count_statement_and_holds_no_data() -> None:
+    read = rows_read("r2", [row(1, note="Secret plan")])
+    result = check(
+        stmt("Its Secret plan is not done.", cell("r2", 1, "note", "Secret plan")), reads=[read]
+    )
+    message = result.reasons[0].message
+    assert result.reasons[0].code == "none_unsupported"
+    assert "count statement" in message
+    assert "not so" in message and "missing" in message
+    # #709: the next try may send only counts, so the way out is not to answer.
+    assert "the next try may send only count or order statements" in message
+    assert "don't submit an answer" in message
+    assert "say only what the cited cells hold" not in message
+    assert "Secret" not in message and "note" not in message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"Fix login", with score 9, does not have the highest score.',
+        '"Fix login", with score 9, doesn\u2019t have the highest score.',
+    ],
+)
+def test_a_negated_order_word_is_refused_not_just_partial(text: str) -> None:
+    # #706 kept these partial; #707 refuses them, and #713 their order word.
+    result = check(stmt(text, TOP_TITLE, TOP_SCORE), reads=[_top()])
+    assert codes(result) == ["none_unsupported", "order_in_text"]
+
+
+def test_advice_phrased_with_a_negation_is_refused() -> None:
+    # The first claim lists let this pass; #707 reads its "not".
+    facts = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open"))
+    text = "An open status does not mean Fix login is late."
+    result = check(stmt(text, *facts, project="project-a"), reads=[R2])
+    assert_only(result, "none_unsupported")
+
+
+def test_a_column_named_only_by_separators_names_nothing() -> None:
+    # "_" spaced out is no text: it is written nowhere, and hides no negation.
+    read = rows_read("r2", [row(1, title="Fix login", **{"_": "Not started"})])
+    facts = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "_", "Not started"))
+    assert_ok(check(stmt('"Fix login" is "Not started".', *facts), reads=[read]))
+    result = check(stmt('"Fix login" is Not started, not closed.', *facts), reads=[read])
+    assert_only(result, "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Review of #707: every apostrophe, none, and spaces in the contraction.
+        "Findings from your Boiler service aren\u2018t recorded.",
+        "There isn\u2018t a finding from your Boiler service.",
+        "The data doesnt record any findings from your Boiler service.",
+        "The data does n't record findings from your Boiler service.",
+        "The data doesn\u2019\u2019t record findings from your Boiler service.",
+        "The data doesn\u2019 t record findings from your Boiler service.",
+        "The data doesn' t record findings from your Boiler service.",
+        "The data dont record findings.",
+        "The data isnt complete.",
+        "The data cant show findings.",
+        "There is nothin' recorded.",
+        # Words for "only".
+        "The data just shows the appointment itself.",
+        "The data merely shows the appointment.",
+        "The data simply shows the appointment.",
+        "The data solely shows the appointment.",
+        "The data exclusively shows the appointment.",
+        "The data is limited to the appointment.",
+        "The data shows the appointment, and that's it.",
+        "The data shows the appointment, and that is all.",
+        # "un" words.
+        "Your Boiler service is unassigned.",
+        "Your Boiler service is unscheduled.",
+        "Your Boiler service findings are unreported.",
+        "Your Boiler service findings are unspecified.",
+        "Your Boiler service findings are undocumented.",
+        "Your Boiler service is unpaid.",
+        "Your Boiler service findings are unset.",
+        "Your Boiler service findings are unread.",
+        # Words that leave something out.
+        "Every finding except the appointment is gone.",
+        "The data, excluding findings, shows the appointment.",
+        "Apart from the appointment, the data shows little.",
+        "The data shows the appointment other than findings.",
+        "The data shows the appointment instead of findings.",
+        "Findings are outside the data.",
+        "The data omits findings.",
+        "The data left out findings.",
+        "The data leaves out findings.",
+        "The data skips findings.",
+        "The data fails to show findings.",
+        "The data failed to show findings.",
+        "The data is silent on findings.",
+        "Findings are pending.",
+        "Findings are outstanding.",
+        "Findings are still to come.",
+        "The data is devoid of findings.",
+        "Findings are nonexistent.",
+        "Findings are null.",
+        "The data hardly shows findings.",
+        "Your Boiler service is fault-free.",
+    ],
+)
+def test_more_ways_to_say_something_is_missing_are_refused(text: str) -> None:
+    result = check(stmt(text, *VISIT), reads=[VISIT_READ])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+def test_the_round_1_answer_reworded_with_just_is_refused() -> None:
+    text = (
+        "The data just shows the appointment itself: a Boiler service on Tue 2027-01-05 at "
+        "11:00 with Ann Vale at Elm Works, and findings would sit in a separate record."
+    )
+    assert_only(check(stmt(text, *VISIT), reads=[VISIT_READ]), "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your Boiler service is at Elm Works, under Ann Vale.",
+        "Your Boiler service is with Ann Vale, a united team.",
+        "Your Boiler service is on Tue 2027-01-05.",
+    ],
+)
+def test_words_near_the_new_ones_still_pass(text: str) -> None:
+    facts = VISIT if "2027" in text else (VISIT[0], VISIT[2], VISIT[3])
+    assert_ok(check(stmt(text, *facts), reads=[VISIT_READ]))
+
+
+def test_left_out_is_read_unless_a_cited_value_holds_the_marker() -> None:
+    # The left-out rule asks for "left out" beside a marked value; anywhere
+    # else, and any other word for it, is a claim of none (#707).
+    marked = cell("r2", 1, "note", "Call [number left out] first")
+    assert_ok(check(stmt("The number was left out.", marked), reads=[LEFT_OUT]))
+    assert_ok(check(stmt("Its phone number has been left out.", marked), reads=[LEFT_OUT]))
+    # Only the number's own: another "left out" beside it is still read.
+    assert_only(
+        check(
+            stmt("The number was left out, and the findings were left out too.", marked),
+            reads=[LEFT_OUT],
+        ),
+        "none_unsupported",
+    )
+    assert_only(
+        check(stmt("The findings were left out.", marked), reads=[LEFT_OUT]), "none_unsupported"
+    )
+    assert_only(
+        check(stmt("The number was left out and cannot be shown.", marked), reads=[LEFT_OUT]),
+        "none_unsupported",
+    )
+    assert_only(
+        check(stmt("Its findings were left out.", *VISIT), reads=[VISIT_READ]), "none_unsupported"
+    )
+
+
+def test_a_failure_is_no_claim_of_none() -> None:
+    assert_ok(check(stmt("It fails on mobile.", cell("r2", 1, "title", "Fix login")), reads=[R2]))
+
+
+# --- #709: a try may be shut to text statements ------------------------------------------
+
+
+def test_a_try_shut_to_text_refuses_every_text_statement() -> None:
+    zero = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    text = stmt('"Fix login" is open.', cell("r3", 1, "title", "Fix login"))
+    result = check_answer(
+        {"statements": [cstmt(), text]},
+        [zero, rows_read("r3")],
+        PROJECTS,
+        "station-a",
+        text_statements=False,
+    )
+    assert codes(result) == ["text_after_none"]
+    assert result.reasons[0].statement == 2
+    assert result.passed == (1,)
+    # Count statements alone still pass, and by default text is checked as ever.
+    assert check_answer(
+        {"statements": [cstmt()]}, [zero], PROJECTS, "station-a", text_statements=False
+    ).ok
+    assert check_answer({"statements": [text]}, [rows_read("r3")], PROJECTS, "station-a").ok
+
+
+def test_a_try_shut_to_text_refuses_a_malformed_text_statement_too() -> None:
+    result = check_answer(
+        {"statements": [{"text": "", "facts": []}]}, [], PROJECTS, None, text_statements=False
+    )
+    assert codes(result) == ["text_after_none"]
+
+
+def test_the_text_after_none_reason_holds_no_data_and_says_to_stop() -> None:
+    message = Reason("text_after_none", 2, None).message
+    assert message == (
+        "Statement 2 is a text statement, but the last try said that something is not so "
+        "or is missing, or said something of all the rows or of rows it did not cite, so "
+        "this try may send only count or order statements. If none answers the question, "
+        "don't submit an answer."
+    )
+
+
+def test_a_claim_of_none_is_flagged_before_the_reasons_are_capped() -> None:
+    # Review of #709: 16 mismatched facts fill the capped list first.
+    facts = [cell("r2", 1, "status", f"x{i}") for i in range(16)]
+    result = check(stmt("It isn't closed.", *facts), reads=[R2])
+    assert len(result.reasons) == ac.MAX_REASONS
+    assert "none_unsupported" not in codes(result)
+    assert result.none_claimed is True
+    assert check(stmt("It is open.", STATUS1), reads=[R2]).none_claimed is False
+    assert check(stmt("It is closed.", STATUS1), reads=[R2]).none_claimed is False
+
+
+@pytest.mark.parametrize(
+    ("text", "claimed"),
+    [
+        ("It isn't closed \u2713", True),
+        ("No review is closed \u2713", True),
+        ("Every review is open \u2713", True),
+        ("The rest are open \u2713", True),
+        ("Only it is open \u2713", True),
+        ("It is open \u2713", False),
+    ],
+)
+def test_a_misshapen_statement_is_read_for_a_claim_of_none(text: str, claimed: bool) -> None:
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert codes(result) == ["shape"]
+    assert result.none_claimed is claimed
+
+
+# --- order statements (#711) -------------------------------------------------------------
+# Code writes the highest, lowest, latest or earliest from a sorted read's
+# first row, as it writes counts (#694); v2 §7 (b) sets when it is exact.
+
+DAYS_NOUN = {"one": "day", "many": "days"}
+DAY_ROWS = (
+    row(1, day="Tue 2026-12-22", kwh=31.7),
+    row(2, day="Mon 2026-12-21", kwh=25.3),
+)
+
+
+def ostmt(read: str = "r2", name: Any = _UNSET, project: str | None = None) -> dict[str, Any]:
+    order: dict[str, Any] = {"read": read}
+    if name is not _UNSET:
+        order["name"] = name
+    return {"order": order, "project": project}
+
+
+def _ordered_read(
+    *keys: str,
+    rows: Any = DAY_ROWS,
+    row_is: Any = DAYS_NOUN,
+    total: Any = 300,
+    complete: bool = False,
+    **args: Any,
+) -> RecordedRead:
+    return rows_read(
+        "r2",
+        rows,
+        args={"station": "station-a", "id": "table-a", "sort": list(keys), **args},
+        row_is=row_is,
+        total=total,
+        complete=complete,
+    )
+
+
+def test_an_order_statement_is_written_from_the_first_row() -> None:
+    read = _ordered_read("-kwh")
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    statement = result.statements[0]
+    assert statement.exact_reads == frozenset({"r2"})
+    assert [(f.kind, f.row, f.column, f.value) for f in statement.facts] == [
+        ("cell", ref(1), "kwh", 31.7),
+        ("cell", ref(1), "day", "Tue 2026-12-22"),
+    ]
+    # §7 (b): the first row of a sorted read, with a second that differs.
+    assert _partial(result, read) == [False]
+
+
+@pytest.mark.parametrize(
+    ("keys", "rows", "name", "text"),
+    [
+        (("kwh",), (DAY_ROWS[1], DAY_ROWS[0]), "day", "Mon 2026-12-21 has the lowest kwh, 25.3."),
+        (
+            ("-due",),
+            (
+                row(1, title="Update docs", due="Tue 2027-01-12"),
+                row(2, title="Fix login", due="Mon 2027-01-11"),
+            ),
+            "title",
+            '"Update docs" has the latest due, Tue 2027-01-12.',
+        ),
+        (
+            ("when",),
+            (
+                row(1, title="Check-up", when="Mon 2027-01-04T09:15:00-05:00"),
+                row(2, title="Eye test", when="Tue 2027-01-05T15:30:00-05:00"),
+            ),
+            "title",
+            '"Check-up" has the earliest when, Mon 2027-01-04T09:15:00-05:00.',
+        ),
+        (("-kwh",), DAY_ROWS, None, "The highest kwh is 31.7."),
+        (("-kwh", "day"), DAY_ROWS, "day", "Tue 2026-12-22 has the highest kwh, 31.7."),
+        (
+            ("-temp_f",),
+            (row(1, room="Back room", temp_f=-5), row(2, room="Hall", temp_f=-6.5)),
+            "room",
+            '"Back room" has the highest temp f, -5.',
+        ),
+        (
+            ("-kwh",),
+            (row(1, day="Tue 2026-12-22", kwh=61.0), DAY_ROWS[1]),
+            "day",
+            "Tue 2026-12-22 has the highest kwh, 61.0.",
+        ),
+    ],
+)
+def test_order_words_follow_the_value_and_the_direction(
+    keys: tuple[str, ...], rows: Any, name: Any, text: str
+) -> None:
+    statement = ostmt() if name is None else ostmt(name=name)
+    assert _written(check(statement, reads=[_ordered_read(*keys, rows=rows)])) == [text]
+
+
+def test_an_order_statement_says_the_reads_filters_first() -> None:
+    rows = (
+        row(1, title="Fix login", status="open", score=6.5),
+        row(2, title="Update docs", status="open", score=3),
+    )
+    read = _ordered_read("-score", rows=rows, row_is=None, where=[OPEN])
+    result = check(ostmt(name="title"), reads=[read])
+    assert _written(result) == [
+        'Of the reviews that have status "open", "Fix login" has the highest score, 6.5.'
+    ]
+    # §7 (b) needs no where: the filter says nothing of the rows it left out.
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+def test_a_tie_with_the_second_row_is_said_and_is_not_exact() -> None:
+    rows = (DAY_ROWS[0], row(2, day="Mon 2026-12-21", kwh=31.7))
+    read = _ordered_read("-kwh", rows=rows)
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == [
+        "Tue 2026-12-22 has the highest kwh, 31.7, as does at least one other day."
+    ]
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+@pytest.mark.parametrize(
+    ("rows", "total", "exact"),
+    [
+        ((DAY_ROWS[0],), 1, True),  # the only matching row
+        ((DAY_ROWS[0],), 300, False),  # no second row given: a tie can't be ruled out
+        (DAY_ROWS, 300, True),
+    ],
+)
+def test_an_order_statement_is_exact_only_as_v2_7b_says(rows: Any, total: int, exact: bool) -> None:
+    read = _ordered_read("-kwh", rows=rows, total=total)
+    result = check(ostmt(name="day"), reads=[read])
+    assert result.statements[0].exact_reads == (frozenset({"r2"}) if exact else frozenset())
+    assert _partial(result, read) == [not exact]
+
+
+def test_dates_on_the_same_day_are_a_tie_for_exactness() -> None:
+    rows = (
+        row(1, title="Fix login", due="Mon 2027-01-11"),
+        row(2, title="Update docs", due="Mon 2027-01-11T10:00:00-05:00"),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("due", rows=rows)])
+    # The strings differ, so no tie is said; the day is the same, so not exact.
+    assert _written(result) == ['"Fix login" has the earliest due, Mon 2027-01-11.']
+    assert result.statements[0].exact_reads == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("read", "statement"),
+    [
+        (rows_read("r2", DAY_ROWS, row_is=DAYS_NOUN), ostmt(name="day")),  # not sorted
+        (_ordered_read("-kwh", text="cold"), ostmt(name="day")),
+        (_ordered_read("-kwh", count_by="day"), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=None)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=True)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh="high")]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=[3, 4])]), ostmt(name="day")),
+        (
+            _ordered_read("-kwh", rows=[row(1, day="A", kwh="Tue 2027-01-04 (a Monday)")]),
+            ostmt(name="day"),
+        ),
+        (_ordered_read("-kwh"), ostmt(name="owner")),  # no such column
+        (_ordered_read("-kwh", rows=[row(1, day=True, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day=None, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day='A "b" c', kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="x" * 200, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-data.kwh", rows=[row(1, day="A", data={"kwh": 3})]), ostmt(name="day")),
+        (_ordered_read("-kwh", row_is={"one": "no", "many": "nos"}), ostmt(name="day")),
+        (_ordered_read("-kwh", where=[{"field": "day", "op": "~", "value": 1}]), ostmt(name="day")),
+        (_ordered_read("-kwh", where="odd"), ostmt(name="day")),
+        (_ordered_read(7), ostmt(name="day")),
+        (_ordered_read("-"), ostmt(name="day")),
+        (map_read("r2"), ostmt()),
+    ],
+)
+def test_an_order_it_cant_say_is_unwritable(read: RecordedRead, statement: dict[str, Any]) -> None:
+    assert_only(check(statement, reads=[read]), "order_unwritable")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"not_ordered": 3}, {"not_compared": 2}, {"empty_columns": ["kwh"]}],
+)
+def test_an_order_the_read_cant_vouch_for_is_unsure(extra: dict[str, Any]) -> None:
+    read = _ordered_read("-kwh")
+    read.result.update(extra)
+    assert_only(check(ostmt(name="day"), reads=[read]), "order_unsure")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"order": {"read": "r2", "name": 3}, "project": None},
+        {"order": {"read": "r2", "extra": 1}, "project": None},
+        {"order": {"name": "day"}, "project": None},
+        {"order": "r2", "project": None},
+        {"order": {"read": "r2"}, "project": 7},
+        {"order": {"read": "r2"}, "text": "Tue is the highest.", "project": None},
+        {"order": {"read": "r2"}, "facts": [{"read": "r2"}], "project": None},
+        {"order": {"read": "r2"}, "count": {"read": "r2"}, "project": None},
+    ],
+)
+def test_an_order_statement_of_the_wrong_shape_is_refused(statement: dict[str, Any]) -> None:
+    assert_only(check(statement, reads=[_ordered_read("-kwh")]), "shape")
+
+
+def test_an_order_statement_may_leave_text_and_facts_empty() -> None:
+    statement = {"order": {"read": "r2", "name": "day"}, "text": None, "facts": [], "project": None}
+    assert _written(check(statement, reads=[_ordered_read("-kwh")])) == [
+        "Tue 2026-12-22 has the highest kwh, 31.7."
+    ]
+
+
+def test_an_order_statement_on_a_read_never_made_or_failed_is_refused() -> None:
+    assert_only(check(ostmt(read="r9"), reads=[_ordered_read("-kwh")]), "unknown_read")
+    failed = RecordedRead("r2", "rows", {"sort": ["-kwh"]}, None)
+    assert_only(check(ostmt(), reads=[failed]), "read_failed")
+
+
+def test_an_order_statement_keeps_the_project_rules() -> None:
+    result = check(ostmt(name="day", project="project-z"), reads=[_ordered_read("-kwh")])
+    assert result.ok is False and "unknown_project" in codes(result)
+    result = check(ostmt(name="day", project="project-a"), reads=[_ordered_read("-kwh")])
+    assert result.statements[0].project == "project-a"
+
+
+def test_an_order_sentence_too_long_to_say_is_unwritable() -> None:
+    long_noun = {"one": "reading", "many": "readings"}
+    where = [{"field": f"c{i}", "op": "=", "value": "v" * 40} for i in range(10)]
+    rows = [row(1, day="A", kwh=3, **{f"c{i}": "v" * 40 for i in range(10)})]
+    read = _ordered_read("-kwh", rows=rows, row_is=long_noun, where=where)
+    assert_only(check(ostmt(name="day"), reads=[read]), "order_unwritable")
+
+
+def test_an_order_statement_passes_beside_text_and_counts() -> None:
+    read = _ordered_read("-kwh")
+    result = check(
+        ostmt(name="day"),
+        stmt("It used 31.7 kWh.", cell("r2", 1, "kwh", 31.7)),
+        reads=[read],
+    )
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7.", "It used 31.7 kWh."]
+
+
+def test_the_order_reasons_hold_no_data() -> None:
+    for code in ("order_unwritable", "order_unsure"):
+        message = Reason(code, 1, None).message
+        assert message.startswith("Statement 1 ")
+        assert "kwh" not in message and "31.7" not in message
+
+
+@pytest.mark.parametrize(
+    ("keys", "rows"),
+    [
+        (("-kwh",), (DAY_ROWS[1], DAY_ROWS[0])),  # 31.7 given after 25.3
+        (("kwh",), DAY_ROWS),
+        (
+            ("-due",),
+            (
+                row(1, title="Fix login", due="Mon 2027-01-11"),
+                row(2, title="Update docs", due="Tue 2027-01-12"),
+            ),
+        ),
+    ],
+)
+def test_rows_given_out_of_order_make_an_order_unsure(keys: tuple[str, ...], rows: Any) -> None:
+    # The partner sorts (§4.2), but Channel never says a first row is the
+    # highest while a later given row is higher.
+    assert_only(check(ostmt(), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+def test_a_later_row_of_another_kind_or_the_same_day_does_not_count_against_the_order() -> None:
+    rows = (
+        row(1, title="Fix login", due="Tue 2027-01-12"),
+        row(2, title="Update docs", due="Tue 2027-01-12T10:00:00-05:00"),
+        row(3, title="Sort code", due=None),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("-due", rows=rows)])
+    assert _written(result) == ['"Fix login" has the latest due, Tue 2027-01-12.']
+
+
+def test_a_second_row_with_nothing_there_leaves_the_first_exact() -> None:
+    # A row with nothing in the sort column is no rival: the first row's
+    # value is the only one given, so it is the highest (§7 (b)).
+    read = _ordered_read("-kwh", rows=(DAY_ROWS[0], row(2, day="Mon 2026-12-21", kwh=None)))
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    assert result.statements[0].exact_reads == frozenset({"r2"})
+
+
+# Review of #711: every given row of another kind, a real clock, a weekday
+# that fits, finite numbers, and a name that names.
+
+
+@pytest.mark.parametrize(
+    ("keys", "second"),
+    [
+        (("-due",), "Tue 2027-01-04 (a Monday)"),  # §4.2's marker for a wrong weekday
+        (("-due",), "Wed 2027-01-05 (a Tuesday)"),
+        (("-due",), 31.7),
+        (("-kwh",), "99"),
+        (("-kwh",), "1"),
+        (("-kwh",), True),
+        (("-kwh",), [3]),
+    ],
+)
+def test_a_later_row_of_another_kind_makes_an_order_unsure(
+    keys: tuple[str, ...], second: Any
+) -> None:
+    column = keys[0].lstrip("-")
+    first_value = "Mon 2027-01-04" if column == "due" else 1
+    rows = (
+        row(1, title="Fix login", **{column: first_value}),
+        row(2, title="Update docs", **{column: second}),
+    )
+    assert_only(check(ostmt(name="title"), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+@pytest.mark.parametrize(
+    ("keys", "values"),
+    [
+        (("-when",), ("Mon 2027-01-04T09:00:00-05:00", "Mon 2027-01-04T17:00:00-05:00")),
+        (("-when",), ("Tue 2027-01-05T01:00:00+09:00", "Mon 2027-01-04T20:00:00-05:00")),
+        (("when",), ("Mon 2027-01-04T20:00:00-05:00", "Tue 2027-01-05T01:00:00+09:00")),
+    ],
+)
+def test_times_are_ordered_by_the_instant(keys: tuple[str, ...], values: tuple[str, str]) -> None:
+    rows = tuple(
+        row(n, title=t, when=v) for n, (t, v) in enumerate(zip(("A", "B"), values, strict=True), 1)
+    )
+    assert_only(check(ostmt(name="title"), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+def test_a_later_instant_on_the_first_row_passes_with_its_offset() -> None:
+    rows = (
+        row(1, title="A", when="Tue 2027-01-05T01:00:00+09:00"),
+        row(2, title="B", when="Mon 2027-01-04T10:00:00-05:00"),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("-when", rows=rows)])
+    assert _written(result) == ['"A" has the latest when, Tue 2027-01-05T01:00:00+09:00.']
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Fri 2026-12-22",  # 2026-12-22 is a Tuesday
+        "Mon 2027-01-04T99:99:99+99:99",
+        "Mon 2027-01-04T09:30:00+25:00",
+        "2027-02-30",
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+    ],
+)
+def test_a_value_that_is_no_real_date_or_number_is_unwritable(value: Any) -> None:
+    rows = (row(1, day="Tue 2026-12-22", kwh=value),)
+    assert_only(
+        check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)]),
+        "order_unwritable",
+    )
+
+
+@pytest.mark.parametrize("name", ["Fri 2026-12-22", 12.5, 7])
+def test_a_name_that_is_a_wrong_date_or_a_number_is_unwritable(name: Any) -> None:
+    rows = (row(1, day=name, kwh=31.7),)
+    assert_only(
+        check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)]),
+        "order_unwritable",
+    )
+
+
+def test_a_name_that_is_the_sort_column_is_left_out() -> None:
+    assert _written(check(ostmt(name="kwh"), reads=[_ordered_read("-kwh")])) == [
+        "The highest kwh is 31.7."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [(1e16, "10000000000000000"), (1e-07, "0.0000001"), (-0.0, "0"), (61.0, "61.0"), (25, "25")],
+)
+def test_numbers_are_written_without_exponents(value: float, said: str) -> None:
+    rows = (row(1, day="Tue 2026-12-22", kwh=value),)
+    result = check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)])
+    assert _written(result) == [f"Tue 2026-12-22 has the highest kwh, {said}."]
+
+
+def test_a_row_given_twice_is_no_tie_and_no_rival() -> None:
+    rows = (DAY_ROWS[0], DAY_ROWS[0])
+    result = check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows)])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    # With no other row given, a tie can't be ruled out.
+    assert result.statements[0].exact_reads == frozenset()
+
+
+# --- order words only through an order statement (#713) ------------------------------------
+# Since #711 code writes the highest, lowest, latest or earliest; an order or
+# bound word in text is refused, whatever the text cites.
+
+
+@pytest.mark.parametrize(
+    ("text", "facts", "read"),
+    [
+        ("Fix login has the highest score, 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Scores peaked at 9.", (TOP_SCORE,), "top"),
+        ("Fix login scored the most, 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Fix login is the best-rated review, at 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Scores go up to 9.", (TOP_SCORE,), "top"),
+        ("Mon 2027-01-04 used the most power, 31.7 kWh.", MOST_POWER["facts"], "power"),
+        (
+            "The next review is due Mon 2027-01-11.",
+            (cell("r2", 1, "due", "Mon 2027-01-11"),),
+            "due",
+        ),
+        ("The latest is due Mon 2027-01-11.", (cell("r2", 1, "due", "Mon 2027-01-11"),), "-due"),
+    ],
+)
+def test_an_order_word_in_text_is_refused_even_on_a_sorted_first_row(
+    text: str, facts: Any, read: str
+) -> None:
+    reads = {
+        "top": _top(),
+        "power": _top(("-kwh",), rows=POWER, row_is=DAYS),
+        "due": _top(("due",)),
+        "-due": _top(("-due",)),
+    }
+    result = check(stmt(text, *facts), reads=[reads[read]])
+    assert result.ok is False
+    assert "order_in_text" in codes(result)
+    assert "superlative_unsupported" not in codes(result)
+
+
+def test_an_order_word_in_text_with_no_sorted_read_is_refused_the_same_way() -> None:
+    assert_only(check(stmt("It is the highest.", STATUS1), reads=[R2]), "order_in_text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["It is due next week.", "It was checked last month.", "It is at least 6.5."],
+)
+def test_a_relative_time_or_at_least_is_no_order_word(text: str) -> None:
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert "order_in_text" not in codes(result)
+
+
+def test_a_range_keeps_its_own_rule() -> None:
+    facts = (cell("r2", 1, "score", 6.5), cell("r2", 2, "score", 3))
+    result = check(stmt("Scores range between 3 and 6.5.", *facts), reads=[R2])
+    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" not in codes(result)
+
+
+def test_the_order_in_text_reason_points_at_the_order_statement_and_holds_no_data() -> None:
+    message = Reason("order_in_text", 2, None).message
+    assert message.startswith("Statement 2 ")
+    assert '{"order": {"read": "rN", "name": "<column>"}}' in message
+    assert "9" not in message and "score" not in message
+
+
+def test_the_order_statement_is_the_way_to_say_it() -> None:
+    result = check(
+        ostmt(name="title"), stmt("It is open.", cell("r2", 1, "status", "open")), reads=[_top()]
+    )
+    assert _written(result) == ['"Fix login" has the highest score, 9.', "It is open."]
+
+
+def test_a_next_appointment_is_an_order_statement_and_its_times_a_text_statement() -> None:
+    # The partner's appointments keep the day and the start apart; "next" is a
+    # filtered order statement, and the time a text line beside it (#713).
+    appts = {"one": "appointment", "many": "appointments"}
+    rows = [
+        {
+            **row(3, title="Dentist check-up", date="Mon 2027-01-04", start="09:15"),
+            "with": "Dr. Sample",
+        },
+        {
+            **row(9, title="Dentist check-up", date="Mon 2027-02-15", start="10:00"),
+            "with": "Dr. Sample",
+        },
+    ]
+    where = [
+        {"field": "title", "op": "contains", "value": "Dentist"},
+        {"field": "date", "op": ">=", "value": "2027-01-02"},
+    ]
+
+    def read(**extra: Any) -> RecordedRead:
+        args = {"station": "station-a", "id": "table-a", "where": where, "sort": ["date", "start"]}
+        return rows_read("r2", rows, args={**args, **extra.pop("args", {})}, row_is=appts, **extra)
+
+    text = stmt(
+        "It starts at 09:15 with Dr. Sample.",
+        cell("r2", 3, "start", "09:15"),
+        cell("r2", 3, "with", "Dr. Sample"),
+    )
+    complete = read(total=2)
+    result = check(ostmt(name="title"), text, reads=[complete])
+    assert _written(result) == [
+        'Of the appointments that have title containing "Dentist" and have date on or after '
+        '"2027-01-02", "Dentist check-up" has the earliest date, Mon 2027-01-04.',
+        "It starts at 09:15 with Dr. Sample.",
+    ]
+    # Every matching row given: not partial, though the where keeps it from exact.
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, complete) == [False, False]
+    limited = read(total=2, complete=False, args={"limit": 1})
+    assert _partial(check(ostmt(name="title"), text, reads=[limited]), limited) == [True, True]

@@ -1,10 +1,24 @@
-# Partner ask contract, v1
+# Partner ask contract, v2
 
 The interface between Channel and a partner app whose signed-in user asks
-questions about the partner's own data. It was agreed on 2026-12-30. Both
-sides build to it, and any change is a new version agreed by both sides.
-Why it is shaped this way, and what Channel trusts from it, is in
-ADR-0012 (`docs/adr/0012-partner-app-ask.md`); the work is tracked in #653.
+questions about the partner's own data. v1 was agreed on 2026-12-30 and v2
+on 2027-01-01. Both sides build to it, and any change is a new version
+agreed by both sides. Why it is shaped this way, and what Channel trusts
+from it, is in ADR-0012 (`docs/adr/0012-partner-app-ask.md`); the work is
+tracked in #653.
+
+**Changes from v1** (#705). "v2" names this document only: every message's
+`v` stays 1, no field is added and none changes type.
+- §4.2 `where`: `!=` and the order comparisons on a row with nothing in
+  the column.
+- §7 `partial`: a source from which a statement takes only an exact count,
+  or a true maximum or minimum, no longer makes it partial.
+
+Every other section is as in v1 and keeps its number.
+
+The partner app's own copy of this contract was agreed in two steps, and
+numbers the §4.2 `!=` line apart as a third version. This document holds
+both steps: its v2 is that copy's second and third versions together.
 
 Every value in this document is made up. Real addresses, the issuer, the
 shared secret and the browser origin live only in each side's private
@@ -168,7 +182,7 @@ Inputs:
 |---|---|---|
 | `station` | string, required | a key `station_map` gives |
 | `id` | string, required | a table's id |
-| `where` | list of `{field, op, value}`, all three required | up to 10, all must match. `op`: `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `contains`. `value`: a string up to 200 characters, a number, true, false or null; for `in`, a list of 1 to 50 of those; for `contains`, a string or a number; null only with `=`, `!=` or inside `in` |
+| `where` | list of `{field, op, value}`, all three required | up to 10, all must match. `op`: `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `contains`. `value`: a string up to 200 characters, a number, true, false or null; for `in`, a list of 1 to 50 of those; for `contains`, a string or a number; null only with `=`, `!=` or inside `in`. `!=` is the exact opposite of `=`: a row with nothing in the column matches `!=` any value but null. The order comparisons never match a row with nothing there, and do not count it in `not_compared` |
 | `text` | string | up to 200 characters; every word must be in the row |
 | `columns` | list of strings | at least 1; all when not given |
 | `sort` | list of strings | up to 3 columns, a leading `-` for largest or latest first; not with `count_by` |
@@ -364,7 +378,7 @@ Nothing unchecked is ever streamed.
 |---|---|
 | `statements` | 1 to 8, in the order to show them |
 | `text` | plain text, at most 400 characters, with no web addresses and no markup. The app shows it as text, never as HTML |
-| `partial` | true when any of the statement's sources has `complete: false`. Set by code |
+| `partial` | set by code. It is true when any of the statement's sources has `complete: false`, except a source from which the statement takes only: (a) the read's total or a count_by entry, in a sentence written by code from that read's own filter, where the read has no `not_compared`; or (b) cells of the first row of a read with no `where`, no `text` and no `not_ordered`, backing an order word on its first sort column in that direction, and citing that first row's cell in that column, where a second row was given and its value in that column differs, or the total is 1 |
 | `sources` | 1 or more, no two alike |
 | `read`, `tool` | the step the source came from |
 | `station`, `dataset`, `title`, `updated_at` | copied by code from the read's answer (4.2), never written by the model |
@@ -374,6 +388,18 @@ Nothing unchecked is ever streamed.
 
 A source with `tool: "map"` cites only the clock. It holds only `read`,
 `tool` and `now` (4.3).
+
+**Where Channel stays cautious on (b).** Channel may leave `partial` true
+where (b) allows false, never the other way round. It applies (b) only to
+an order statement (#711), whose sentence it writes itself from the read,
+as it writes a count for (a): the first row's value in the first sort
+column, with highest, lowest, latest or earliest. A text statement's words
+are the model's, and plain code can't tell which column an order word is
+about, or whether the text also says something of the rows not given, so a
+text statement is partial whenever one of its sources has
+`complete: false`. Channel also treats two dates on the same day as a tie
+for (b), and refuses an order statement when a later row it was given is
+further along the order than the first.
 
 `error`: instead of an answer.
 `{"v":1,"type":"error","code":"not_supported","retryable":false,"read":[{"read":"r2","station":"station-a","dataset":"table-a","title":"Table A"}]}`

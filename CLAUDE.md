@@ -29,7 +29,7 @@ channel/
 │       │   ├── tokens.py      # Management JWT issuance + validation
 │       │   ├── google.py      # Google OAuth integration
 │       │   └── mgmt_auth.py   # Management API authentication
-│       ├── partner_ask/       # Partner app ask path (#653, ADR-0012, docs/contracts/partner-ask-v1.md)
+│       ├── partner_ask/       # Partner app ask path (#653, ADR-0012, docs/contracts/partner-ask-v2.md)
 │       │   ├── app.py         # POST /api/ask: its own ASGI app + AskFunction Lambda; CORS, §8 order, backstop (#661)
 │       │   ├── request.py     # The request body's rules (§6) → question_invalid
 │       │   ├── swap.py        # Pass 1 → pass 2 at the partner, server to server (§3)
