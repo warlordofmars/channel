@@ -16,6 +16,10 @@ tracked in #653.
 
 Every other section is as in v1 and keeps its number.
 
+The partner app's own copy of this contract was agreed in two steps, and
+numbers the §4.2 `!=` line apart as a third version. This document holds
+both steps: its v2 is that copy's second and third versions together.
+
 Every value in this document is made up. Real addresses, the issuer, the
 shared secret and the browser origin live only in each side's private
 settings. "Home" means the partner's home time zone.
