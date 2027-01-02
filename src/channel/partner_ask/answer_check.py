@@ -1867,12 +1867,18 @@ class CheckResult:
     reason, worked out before the reasons are capped, and is empty when the
     answer as a whole drew one. A refusal's retry names them (positions only),
     and the model may send just those: code never drops a statement itself.
+
+    ``none_claimed`` is true when a statement drew ``none_unsupported``, or
+    was refused for its shape with a word of a claim of none in its text,
+    worked out before the reasons are capped: the retry may then send only
+    count statements (#709), wherever the capped list stops.
     """
 
     ok: bool
     reasons: tuple[Reason, ...]
     statements: tuple[Statement, ...]
     passed: tuple[int, ...] = ()
+    none_claimed: bool = False
 
 
 # What a statement must be: the end of every shape sentence.
@@ -1952,9 +1958,10 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "count statement answers the question, don't submit an answer."
         ),
         "text_after_none": (
-            "is a text statement, but the last try said that something is not so, is missing "
-            "or that there is none, so this try may send only count statements. If no count "
-            "statement answers the question, don't submit an answer."
+            "is a text statement, but the last try said that something is not so or is "
+            "missing, or said something of all the rows or of rows it did not cite, so this "
+            "try may send only count statements. If no count statement answers the question, "
+            "don't submit an answer."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
@@ -2072,6 +2079,7 @@ def _check(
     reasons: list[Reason] = []
     statements: list[Statement] = []
     inherited: str | None = None  # the project an earlier statement declared
+    misshapen_none = False
     for position, raw_statement in enumerate(raw, start=1):
         if isinstance(raw_statement, Mapping) and "count" in raw_statement:
             statement, found = _count_statement(raw_statement, position, context, inherited)
@@ -2087,6 +2095,9 @@ def _check(
             statement, shape = _parse_statement(raw_statement, position)
             if statement is None:
                 reasons.extend(shape)
+                # Never judged, so read for a claim of none all the same (#709).
+                text = raw_statement.get("text") if isinstance(raw_statement, Mapping) else None
+                misshapen_none = misshapen_none or (isinstance(text, str) and _says_none(text))
                 continue
             statements.append(statement)
             reasons.extend(_StatementCheck(statement, position, context, inherited).run())
@@ -2099,9 +2110,10 @@ def _check(
         if None in refused
         else tuple(position for position in range(1, len(raw) + 1) if position not in refused)
     )
+    none_claimed = misshapen_none or any(r.code == "none_unsupported" for r in reasons)
     kept = list(dict.fromkeys(reasons))[:MAX_REASONS]  # dedupe, keeping first-seen order
     if kept:
-        return CheckResult(False, tuple(kept), (), passed)
+        return CheckResult(False, tuple(kept), (), passed, none_claimed)
     return CheckResult(True, (), tuple(statements), passed)
 
 
@@ -4320,6 +4332,15 @@ class _StatementCheck:
 
 
 # --- rule helpers ------------------------------------------------------------------
+
+
+def _says_none(text: str) -> bool:
+    """A word of a claim of none anywhere in ``text``: the none, negation,
+    universal and other-rows words, with no exemption. For a statement
+    refused for its shape, whose rules never ran (#709)."""
+    read = _dashes(_nfkc(text)).translate(_AS_APOSTROPHE)
+    patterns = (_NONE, _NEGATION, _UNIVERSAL, _OTHER_ROWS, _ONLY_FIRST)
+    return any(pattern.search(read) for pattern in patterns)
 
 
 def _negation_form(name: str) -> str:

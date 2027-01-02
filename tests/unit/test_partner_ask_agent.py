@@ -1183,8 +1183,8 @@ def test_the_prompt_says_a_text_statement_may_not_say_something_is_missing() -> 
     )
     assert "say what the cited cells do hold" not in template
     assert (
-        "If an answer is refused for saying something is missing or that there is none, the "
-        "last try may send only count statements." in template
+        "If an answer is refused for saying something is missing, or something of all the "
+        "rows or of rows it does not cite, the last try may send only count statements." in template
     )
     assert "A cited value that holds such words may be quoted whole, in quote marks." in template
 

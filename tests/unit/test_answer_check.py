@@ -7025,7 +7025,36 @@ def test_a_try_shut_to_text_refuses_a_malformed_text_statement_too() -> None:
 def test_the_text_after_none_reason_holds_no_data_and_says_to_stop() -> None:
     message = Reason("text_after_none", 2, None).message
     assert message == (
-        "Statement 2 is a text statement, but the last try said that something is not so, "
-        "is missing or that there is none, so this try may send only count statements. If "
-        "no count statement answers the question, don't submit an answer."
+        "Statement 2 is a text statement, but the last try said that something is not so "
+        "or is missing, or said something of all the rows or of rows it did not cite, so "
+        "this try may send only count statements. If no count statement answers the "
+        "question, don't submit an answer."
     )
+
+
+def test_a_claim_of_none_is_flagged_before_the_reasons_are_capped() -> None:
+    # Review of #709: 16 mismatched facts fill the capped list first.
+    facts = [cell("r2", 1, "status", f"x{i}") for i in range(16)]
+    result = check(stmt("It isn't closed.", *facts), reads=[R2])
+    assert len(result.reasons) == ac.MAX_REASONS
+    assert "none_unsupported" not in codes(result)
+    assert result.none_claimed is True
+    assert check(stmt("It is open.", STATUS1), reads=[R2]).none_claimed is False
+    assert check(stmt("It is closed.", STATUS1), reads=[R2]).none_claimed is False
+
+
+@pytest.mark.parametrize(
+    ("text", "claimed"),
+    [
+        ("It isn't closed \u2713", True),
+        ("No review is closed \u2713", True),
+        ("Every review is open \u2713", True),
+        ("The rest are open \u2713", True),
+        ("Only it is open \u2713", True),
+        ("It is open \u2713", False),
+    ],
+)
+def test_a_misshapen_statement_is_read_for_a_claim_of_none(text: str, claimed: bool) -> None:
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert codes(result) == ["shape"]
+    assert result.none_claimed is claimed

@@ -531,8 +531,9 @@ async def test_after_a_claim_of_none_is_refused_the_last_try_may_send_only_count
     status, text = await rig.run("submit_answer", statements=[NONE_STATEMENT])
     assert status == "error"
     assert text.startswith(tl.REFUSED_ONCE)
-    assert f"\n{tl.COUNTS_ONLY}\n" in text
-    assert text.endswith(tl.TRY_AGAIN)
+    # The last words the model reads, in place of TRY_AGAIN.
+    assert text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert tl.TRY_AGAIN not in text
     assert rig.session.counts_only
     # A text statement, even one that passes on its own, is refused.
     status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT])
@@ -556,7 +557,7 @@ async def test_after_a_claim_of_none_the_passed_text_is_not_offered() -> None:
     status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT, NONE_STATEMENT])
     assert status == "error"
     assert tl.passed_text((1,)) not in text
-    assert f"\n{tl.COUNTS_ONLY}\n" in text
+    assert text.endswith(f"\n{tl.COUNTS_ONLY}")
 
 
 async def test_other_refusals_still_allow_text_on_the_last_try() -> None:
@@ -569,7 +570,66 @@ async def test_other_refusals_still_allow_text_on_the_last_try() -> None:
 
 def test_the_counts_only_text_says_what_the_last_try_may_send() -> None:
     assert tl.COUNTS_ONLY == (
-        "Your answer said that something is not so, is missing or that there is none, so "
-        "this last try may send only count statements: no text statement, not even one "
-        "that passed. If no count statement answers the question, stop instead."
+        "Your answer said that something is not so or is missing, or said something of all "
+        "the rows or of rows it did not cite. So your last try may send only count "
+        "statements: no text statement, not even one that passed, and the reasons above "
+        "that ask you to change text no longer apply. You may first make the read a count "
+        "statement needs, filtered with where to exactly what the question asks. If no "
+        "count statement answers the question, stop instead."
     )
+
+
+# Review of #709: the reason cap and a shape refusal must not hide a claim of none.
+
+
+async def _last_try_is_counts_only(first: list[dict[str, Any]]) -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=first)
+    assert status == "error" and text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert rig.session.counts_only
+    assert "none_unsupported" in rig.session.refusals[0]
+    assert await rig.run("submit_answer", statements=[CELL_STATEMENT]) == (
+        "error",
+        tl.REFUSED_TWICE,
+    )
+
+
+async def test_a_claim_of_none_past_the_reason_cap_still_shuts_out_text() -> None:
+    await _last_try_is_counts_only([UNSUPPORTED_STATEMENT] * 7 + [NONE_STATEMENT])
+
+
+async def test_a_claim_of_none_behind_many_fact_reasons_still_shuts_out_text() -> None:
+    fact = NONE_STATEMENT["facts"][0]
+    facts = [{**fact, "value": f"x{i}"} for i in range(16)]
+    await _last_try_is_counts_only([{**NONE_STATEMENT, "facts": facts}])
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {**NONE_STATEMENT, "text": "It isn't closed \u2713"},
+        {**NONE_STATEMENT, "text": "It isn't closed. " + "x" * 400},
+        {**NONE_STATEMENT, "facts": NONE_STATEMENT["facts"] * 17},
+        {**NONE_STATEMENT, "text": "Every review is open \u2713"},
+    ],
+)
+async def test_a_claim_of_none_in_a_misshapen_statement_still_shuts_out_text(
+    statement: dict[str, Any],
+) -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[statement])
+    assert status == "error" and text.endswith(f"\n{tl.COUNTS_ONLY}")
+    assert rig.session.counts_only
+    assert "none_unsupported" in rig.session.refusals[0]
+
+
+async def test_a_misshapen_statement_with_no_claim_of_none_leaves_text_open() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run(
+        "submit_answer", statements=[{**CELL_STATEMENT, "text": "A review is open \u2713"}]
+    )
+    assert not rig.session.counts_only
+    assert (await rig.run("submit_answer", statements=[CELL_STATEMENT]))[1] == tl.PASSED

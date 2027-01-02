@@ -186,8 +186,9 @@ something is not so, is missing, is left out or is all there is (no, not, never,
 without, missing, unknown, only, just, except, pending, or a word ending in n't). To answer \
 no, send the count statement of 0, or the one cell that answers it ("It is closed"); if \
 neither answers the question, don't call submit_answer. A cited value that holds such words \
-may be quoted whole, in quote marks. If an answer is refused for saying something is missing \
-or that there is none, the last try may send only count statements.
+may be quoted whole, in quote marks. If an answer is refused for saying something is missing, \
+or something of all the rows or of rows it does not cite, the last try may send only count \
+statements.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
 - List the facts each text statement rests on, 1 to 16. Each fact names a read and a kind:
