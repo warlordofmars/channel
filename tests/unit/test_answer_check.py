@@ -1218,7 +1218,9 @@ def test_none_trigger_words(text: str) -> None:
         ("It has no more than 6.5 points.", True),
         ("It has no less than 6.5 points.", True),
         ("It is not anything.", True),
-        ("It is a nonevent.", False),
+        # "non" opening a word negates it (review of #707).
+        ("It is a nonevent.", True),
+        ("It is a nomination.", False),
     ],
 )
 def test_no_that_is_not_none(text: str, refused: bool) -> None:
@@ -6748,21 +6750,32 @@ def test_a_bound_said_with_no_is_refused_too(text: str) -> None:
 @pytest.mark.parametrize(
     ("text", "value"),
     [
-        ("It is not started.", "Not started"),
+        ('It is "Not started".', "Not started"),
         ('Its note says "Missing a button."', "Missing a button."),
-        ("Its note reads: Doesn't load on mobile.", "Doesn't load on mobile"),
-        ("It is marked Only on Fridays.", "Only on Fridays"),
+        ('Its note reads: "Doesn\'t load on mobile".', "Doesn't load on mobile"),
+        ("It is marked “Only on Fridays”.", "Only on Fridays"),
+        (
+            'Its note says "Call [number left out] before the review".',
+            "Call [number left out] before the review",
+        ),
     ],
 )
-def test_a_negation_inside_a_cited_value_is_part_of_that_value(text: str, value: str) -> None:
+def test_a_negation_inside_a_quoted_cited_value_is_part_of_that_value(
+    text: str, value: str
+) -> None:
     read = rows_read("r2", [row(1, note=value)])
     assert_ok(check(stmt(text, cell("r2", 1, "note", value)), reads=[read]))
 
 
-def test_a_negation_inside_a_cited_column_name_is_part_of_that_name() -> None:
-    read = rows_read("r2", [row(1, missing_parts="a button")])
-    fact = cell("r2", 1, "missing_parts", "a button")
-    assert_ok(check(stmt("Its missing parts are a button.", fact), reads=[read]))
+def test_a_negation_in_a_cited_column_name_is_read() -> None:
+    # Review of #707: any column can be cited to borrow its words, so none is exempt.
+    read = rows_read("r2", [row(1, title="Fix login", isNotBilled=True, missing_parts="a button")])
+    title = cell("r2", 1, "title", "Fix login")
+    for text, fact in (
+        ("Its missing parts are a button.", cell("r2", 1, "missing_parts", "a button")),
+        ('Findings from "Fix login" is not billed.', cell("r2", 1, "isNotBilled", True)),
+    ):
+        assert_only(check(stmt(text, title, fact), reads=[read]), "none_unsupported")
 
 
 @pytest.mark.parametrize(
@@ -6777,11 +6790,21 @@ def test_a_negation_inside_a_cited_column_name_is_part_of_that_name() -> None:
         ("It is Not started; its owner is unknown.", "Not started"),
         # A negation in an uncited cell of the row is still read.
         ("It is not started.", "Started"),
+        # Review of #707: a value's words unquoted are borrowed, not quoted.
+        ("It is not started.", "Not started"),
+        ("Its findings: not recorded.", "Not recorded"),
+        # A quote of the value, and the same words again outside it.
+        ('It is "Not started", and not assigned.', "Not started"),
+        # A value matches whole words only: "Not in" is not "not included".
+        ("Its findings are not included in the data.", "Not in"),
+        ('Its findings are "not included" in the data.', "Not in"),
     ],
 )
 def test_a_negation_outside_a_cited_value_with_another_word_is_read(text: str, value: str) -> None:
     read = rows_read("r2", [row(1, note=value)])
-    assert_only(check(stmt(text, cell("r2", 1, "note", value)), reads=[read]), "none_unsupported")
+    result = check(stmt(text, cell("r2", 1, "note", value)), reads=[read])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
 
 
 def test_a_made_up_cell_hides_no_negation() -> None:
@@ -6846,6 +6869,120 @@ def test_a_column_named_only_by_separators_names_nothing() -> None:
     # "_" spaced out is no text: it is written nowhere, and hides no negation.
     read = rows_read("r2", [row(1, title="Fix login", **{"_": "Not started"})])
     facts = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "_", "Not started"))
-    assert_ok(check(stmt('"Fix login" is Not started.', *facts), reads=[read]))
+    assert_ok(check(stmt('"Fix login" is "Not started".', *facts), reads=[read]))
     result = check(stmt('"Fix login" is Not started, not closed.', *facts), reads=[read])
     assert_only(result, "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Review of #707: every apostrophe, none, and spaces in the contraction.
+        "Findings from your Boiler service aren\u2018t recorded.",
+        "There isn\u2018t a finding from your Boiler service.",
+        "The data doesnt record any findings from your Boiler service.",
+        "The data does n't record findings from your Boiler service.",
+        "The data doesn\u2019\u2019t record findings from your Boiler service.",
+        "The data doesn\u2019 t record findings from your Boiler service.",
+        "The data doesn' t record findings from your Boiler service.",
+        "The data dont record findings.",
+        "The data isnt complete.",
+        "The data cant show findings.",
+        "There is nothin' recorded.",
+        # Words for "only".
+        "The data just shows the appointment itself.",
+        "The data merely shows the appointment.",
+        "The data simply shows the appointment.",
+        "The data solely shows the appointment.",
+        "The data exclusively shows the appointment.",
+        "The data is limited to the appointment.",
+        "The data shows the appointment, and that's it.",
+        "The data shows the appointment, and that is all.",
+        # "un" words.
+        "Your Boiler service is unassigned.",
+        "Your Boiler service is unscheduled.",
+        "Your Boiler service findings are unreported.",
+        "Your Boiler service findings are unspecified.",
+        "Your Boiler service findings are undocumented.",
+        "Your Boiler service is unpaid.",
+        "Your Boiler service findings are unset.",
+        "Your Boiler service findings are unread.",
+        # Words that leave something out.
+        "Every finding except the appointment is gone.",
+        "The data, excluding findings, shows the appointment.",
+        "Apart from the appointment, the data shows little.",
+        "The data shows the appointment other than findings.",
+        "The data shows the appointment instead of findings.",
+        "Findings are outside the data.",
+        "The data omits findings.",
+        "The data left out findings.",
+        "The data leaves out findings.",
+        "The data skips findings.",
+        "The data fails to show findings.",
+        "The data failed to show findings.",
+        "The data is silent on findings.",
+        "Findings are pending.",
+        "Findings are outstanding.",
+        "Findings are still to come.",
+        "The data is devoid of findings.",
+        "Findings are nonexistent.",
+        "Findings are null.",
+        "The data hardly shows findings.",
+        "Your Boiler service is fault-free.",
+    ],
+)
+def test_more_ways_to_say_something_is_missing_are_refused(text: str) -> None:
+    result = check(stmt(text, *VISIT), reads=[VISIT_READ])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+def test_the_round_1_answer_reworded_with_just_is_refused() -> None:
+    text = (
+        "The data just shows the appointment itself: a Boiler service on Tue 2027-01-05 at "
+        "11:00 with Ann Vale at Elm Works, and findings would sit in a separate record."
+    )
+    assert_only(check(stmt(text, *VISIT), reads=[VISIT_READ]), "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Your Boiler service is at Elm Works, under Ann Vale.",
+        "Your Boiler service is with Ann Vale, a united team.",
+        "Your Boiler service is on Tue 2027-01-05.",
+    ],
+)
+def test_words_near_the_new_ones_still_pass(text: str) -> None:
+    facts = VISIT if "2027" in text else (VISIT[0], VISIT[2], VISIT[3])
+    assert_ok(check(stmt(text, *facts), reads=[VISIT_READ]))
+
+
+def test_left_out_is_read_unless_a_cited_value_holds_the_marker() -> None:
+    # The left-out rule asks for "left out" beside a marked value; anywhere
+    # else, and any other word for it, is a claim of none (#707).
+    marked = cell("r2", 1, "note", "Call [number left out] first")
+    assert_ok(check(stmt("The number was left out.", marked), reads=[LEFT_OUT]))
+    assert_ok(check(stmt("Its phone number has been left out.", marked), reads=[LEFT_OUT]))
+    # Only the number's own: another "left out" beside it is still read.
+    assert_only(
+        check(
+            stmt("The number was left out, and the findings were left out too.", marked),
+            reads=[LEFT_OUT],
+        ),
+        "none_unsupported",
+    )
+    assert_only(
+        check(stmt("The findings were left out.", marked), reads=[LEFT_OUT]), "none_unsupported"
+    )
+    assert_only(
+        check(stmt("The number was left out and cannot be shown.", marked), reads=[LEFT_OUT]),
+        "none_unsupported",
+    )
+    assert_only(
+        check(stmt("Its findings were left out.", *VISIT), reads=[VISIT_READ]), "none_unsupported"
+    )
+
+
+def test_a_failure_is_no_claim_of_none() -> None:
+    assert_ok(check(stmt("It fails on mobile.", cell("r2", 1, "title", "Fix login")), reads=[R2]))

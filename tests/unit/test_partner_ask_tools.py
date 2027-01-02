@@ -496,8 +496,9 @@ def test_submit_answer_offers_count_statements_and_text_facts_of_cells_and_the_c
     assert "key" not in fact["properties"]
     assert '{"count": {"read": "rN"}}' in tl.SUBMIT_DESCRIPTION
     # #707: nor may a text statement say that something is missing.
-    assert "A text statement may not say that something is not so or is missing." in (
-        tl.SUBMIT_DESCRIPTION
+    assert (
+        "A text statement may not say that something is not so or is missing, but may quote "
+        "a cited value whole." in tl.SUBMIT_DESCRIPTION
     )
 
 

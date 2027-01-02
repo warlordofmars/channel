@@ -86,7 +86,8 @@ SUBMIT_DESCRIPTION = (
     "before anything is shown. If the answer is refused, you get the reasons and one "
     'more try. Give a count, or that there are none, only as a count statement, {"count": '
     '{"read": "rN"}}: code writes its sentence from that read\'s own filters. A text '
-    "statement may not say that something is not so or is missing."
+    "statement may not say that something is not so or is missing, but may quote a cited "
+    "value whole."
 )
 
 _OPS = ["=", "!=", "<", "<=", ">", ">=", "in", "contains"]

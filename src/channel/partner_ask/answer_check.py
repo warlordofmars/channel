@@ -166,17 +166,21 @@ How the text is read:
   is 0. Since #694 a text statement can't cite that total, so these words
   are always refused in text: a count statement on that read says it.
 - **A claim that something is missing fails closed (#707).** A statement
-  the model writes that says something is not so, is missing or is the
-  only one (NEGATION_WORDS: not, "n't", never, without, missing, absent,
-  empty, unknown, only, "yet to", ...; every word ending in "n't") is a
-  claim of none, and so always refused in text: "The data doesn't record
-  any findings" citing only the appointment was a wrong answer accepted in
-  scored round 1 on 64d4842, since the older none list had no "doesn't".
-  Only a count statement of 0, whose sentence code writes, says there is
-  none. Such a word written inside a cited value or a cited cell's column
-  name that holds another word is part of it ("Not started", a column
-  missing_parts); a value that is only such a word ("Missing") hides
-  nothing. The older none list is read everywhere, as before.
+  the model writes that says something is not so, is missing, is left out
+  or is all there is (NEGATION_WORDS: not, never, without, missing, empty,
+  unknown, only, just, except, pending, ...; every word ending in "n't",
+  whatever its apostrophe or spaces; "non" and "un" words; "-free"
+  compounds) is a claim of none, and so always refused in text: "The data
+  doesn't record any findings" citing only the appointment was a wrong
+  answer accepted in scored round 1 on 64d4842, since the older none list
+  had no "doesn't". Only a count statement of 0, whose sentence code
+  writes, says there is none. Such a word is part of a cited value only
+  inside a quote of the whole value, as whole words, when the value holds
+  another word ('"Not started"'): a value written unquoted, or only
+  "Missing", and a column name, lend it nothing, since any cell can be
+  cited to borrow its words. "left out" beside a value holding
+  LEFT_OUT_MARKER is the partner's own word, and the left-out rule asks
+  for it. The older none list is read everywhere, as before.
 - **Bounds and ranges are order claims.** A bound every row keeps to, or
   a word for the highest or lowest ("peaked at", "up to", "as low as", "3
   or more", "and lower", "leads", any superlative ending in "est") is the
@@ -279,9 +283,11 @@ Known gaps, left to CH-6's test set:
 - a project named by a word in no list, and a person's name in lower case;
 - a name that starts a sentence, or follows "a.m." or another abbreviation
   not in Channel's list;
-- absence said by a word in no list ("vacant", "pending", "awaiting",
-  "has still to"), or by a value's own negation reused in another sense
-  ("Not urgent" cited, then "the repair is not urgent");
+- absence said by a word in no list ("vacant", "awaiting", "little",
+  "nowt"), or by a failure ("it fails on mobile");
+- a cited value's own negation quoted whole but in another sense: any
+  real cell, "Not recorded" from another column, can be cited and quoted
+  ('its findings: "Not recorded"');
 - "none" scoped by another filter than the one the statement names;
 - order words too common to scan: first, last, top;
 - "may" and "march" with no number beside them, and lower-case roman
@@ -321,8 +327,9 @@ Known right answers refused, by design:
 - any negation in text, even one the cited cells bear out (#707): "It
   isn't open; it is closed", "Its note is empty" citing a null note, "the
   number has been left out and cannot be shown", "It is due no later than
-  Mon 2027-01-11". Say what the cells hold ("It is closed"), or send a
-  count statement of 0;
+  Mon 2027-01-11", "It is just after lunch", and a value with a negation
+  written unquoted ("It is Not started"). Say what the cells hold ("It is
+  closed"), quote the value whole, or send a count statement of 0;
 - "the other review, Update docs" and "the rest score 3" refer to a cited
   row, and are refused as claims about the rows not cited; "2 reviews are
   open overall" is refused for "overall"; "Only 2 reviews are open" for
@@ -623,13 +630,19 @@ NONE_TRIGGERS = (
 # "no longer" is not here: it claims a change over time, which one read
 # can't support, so it is read as a claim of none.
 NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
-# Channel owns this list: words that say something is not so, is missing or is
-# the only one (#707). A statement the model writes holding one is a claim of
-# none, which fails closed: a text statement can't cite a total (#694), so
-# only a count statement of 0, written by code, says there is none. Every
-# word ending in "n't" is read too. Unlike NONE_TRIGGERS, none is read where
-# the statement writes a cited value, or a cited cell's column name, that
-# holds another word ("Not started"), nor has NONE_EXCEPTIONS.
+# Channel owns this list: words that say something is not so, is missing, is
+# left out or is all there is (#707). A statement the model writes holding one
+# is a claim of none, which fails closed: a text statement can't cite a total
+# (#694), so only a count statement of 0, written by code, says there is none.
+# Read too, whatever the apostrophe and with spaces around it: every word
+# ending in "n't"; every word of three letters or more after "non" and "un"
+# ending in ed, ing, able or ible ("nonexistent", "unassigned"), but "under"
+# words, "united" and "unified"; and every "-free" compound. Unlike
+# NONE_TRIGGERS, a word is not read inside the quote of a cited value that
+# holds another word ('"Not started"'), and there are no NONE_EXCEPTIONS.
+# "left out" within three words after "number" is not read when a cited
+# value holds LEFT_OUT_MARKER: the partner says so, and the left-out rule
+# asks for those words.
 NEGATION_WORDS = (
     "no",
     "not",
@@ -659,9 +672,81 @@ NEGATION_WORDS = (
     "unavailable",
     "unrecorded",
     "unlisted",
+    "unset",
+    "unpaid",
+    "unread",
+    "unmet",
+    "unsent",
     "yet to",
+    "still to",
     "free of",
+    "devoid",
+    "null",
+    "nada",
+    "zilch",
+    "naught",
+    "hardly",
+    "gone",
+    "w/o",
+    # the same, without the apostrophe
+    "doesnt",
+    "dont",
+    "didnt",
+    "isnt",
+    "arent",
+    "wasnt",
+    "werent",
+    "hasnt",
+    "havent",
+    "hadnt",
+    "cant",
+    "couldnt",
+    "wouldnt",
+    "shouldnt",
+    "wont",
+    "aint",
+    "mustnt",
+    "neednt",
+    "nothin",
+    # all there is
     "only",
+    "just",
+    "merely",
+    "simply",
+    "solely",
+    "exclusively",
+    "limited to",
+    "that's it",
+    "that is it",
+    "that's all",
+    "that is all",
+    # left out
+    "except",
+    "excluding",
+    "apart from",
+    "other than",
+    "besides",
+    "instead of",
+    "outside",
+    "omit",
+    "omits",
+    "omitted",
+    "omitting",
+    "left out",
+    "leave out",
+    "leaves out",
+    "leaving out",
+    "skip",
+    "skips",
+    "skipped",
+    "skipping",
+    "fail to",
+    "fails to",
+    "failed to",
+    "failing to",
+    "silent",
+    "pending",
+    "outstanding",
 )
 # Channel owns this list: words that claim something of every row. They need
 # the same support as a claim of none.
@@ -1483,15 +1568,26 @@ _PROJECT_SEPARATORS = re.compile(r"[\s\-_.]+")
 _SEPARATOR = "\x00"  # between listed values read as one text
 
 _NONE = _any_of(NONE_TRIGGERS)
+# Every mark a model may write for an apostrophe, as "'": the negation rule
+# reads a copy of the text with them so, the same length as the text.
+_AS_APOSTROPHE = str.maketrans(
+    dict.fromkeys("\u2018\u2019\u02bc\u02bb`\u00b4\u2032\uff07\ua78c", "'")
+)
 _NEGATION = re.compile(
     _WORD_BEFORE
     + "(?:"
     + "|".join(_phrase(p) for p in sorted(NEGATION_WORDS, key=len, reverse=True))
-    + r"|[^\W_]+n['’]t)"
+    + r"|[^\W_]*n\s*'+\s*t"  # "isn't", "does n't", "doesn' t"
+    + r"|non[^\W_]{3,}"
+    + r"|un(?!der|ited|ified)[^\W_]{2,}(?:ed|ing|able|ible)"
+    + r"|[^\W_]+-free"
+    + ")"
     + _WORD_AFTER,
     re.IGNORECASE,
 )
 _WORD_CHARACTER = re.compile(r"[^\W_]")
+# "number" and at most three words, right before a "left out" (see NEGATION_WORDS).
+_NUMBER_BEFORE = re.compile(r"(?<![^\W_])number(?:\s+[^\W_]+){0,3}\s+\Z", re.IGNORECASE)
 _NO_EXCEPTION_AFTER = re.compile(
     r"\s+(?:"
     + "|".join(_phrase(p.split(maxsplit=1)[1]) for p in NONE_EXCEPTIONS)
@@ -1839,12 +1935,13 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "right before the number."
         ),
         "none_unsupported": (
-            "says that something is not so, is missing or is the only one (a word like no, "
-            "not, never, nothing, without, missing, unknown, only or one ending in n't), or "
-            "says something of all, every, each or both rows, or of rows it does not cite. A "
-            "text statement may not. To say there are none, send a count statement for a read "
-            "filtered to exactly what is missing, and code writes the sentence. Otherwise say "
-            "only what the cited cells hold."
+            "says that something is not so, is missing, is left out or is all there is (a "
+            "word like no, not, never, nothing, without, missing, unknown, only, just, except "
+            "or pending, or one ending in n't), or says something of all, every, each or both "
+            "rows, or of rows it does not cite. A text statement may not. To say there are "
+            "none, send a count statement for a read filtered to exactly what is missing, and "
+            "code writes the sentence. Otherwise say only what the cited cells hold; a cited "
+            "value that holds such a word may be quoted whole, in quote marks."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
@@ -3786,9 +3883,10 @@ class _StatementCheck:
             return True
         return token.kind == "number" and word in HYPHEN_UNITS
 
-    def _cited_names(self) -> set[str]:
-        """Each cited value's text, and each cited cell's column name (as
-        written, and with "_", "-", "." and camel case as spaces)."""
+    def _cited_names(self, columns: bool = True) -> set[str]:
+        """Each cited value's text, and, with ``columns``, each cited cell's
+        column name (as written, and with "_", "-", "." and camel case as
+        spaces)."""
         names: set[str] = set()
         for cite in self.cites:
             # Only a cell the read bears out: a made-up column cited as null
@@ -3802,7 +3900,7 @@ class _StatementCheck:
                 continue
             names.update(text for text in _strings(cite.fact.value) if text.strip())
             column = cite.fact.column
-            if column:
+            if columns and column:
                 names.add(column)
                 names.add(re.sub(r"[_.\-]+", " ", _camel_parts(column)))
         return names
@@ -3812,31 +3910,34 @@ class _StatementCheck:
         phrase of CLAIM_WORD_EXCEPTIONS."""
         spans = [m.span() for m in _CLAIM_WORD_EXCEPTIONS.finditer(self.text)]
         for name in self._cited_names():
-            spans.extend(self._written_spans(name))
+            spans.extend(_written_spans(_dashes(_nfkc(name)), self.text))
         return spans
 
-    def _written_spans(self, name: str) -> list[tuple[int, int]]:
-        """Every place the text writes ``name``, case aside and with any run of
-        spaces between its words."""
-        written = _dashes(_nfkc(name)).strip()
-        pattern = r"\s+".join(re.escape(word) for word in written.split())
-        if not pattern:
-            return []
-        return [m.span() for m in re.finditer(pattern, self.text, re.IGNORECASE)]
-
     def _negation_claimed(self) -> bool:
-        """A word of NEGATION_WORDS, or one ending in "n't", outside every place
-        the text writes a cited name that holds another word (#707): a value
-        that is only "Missing" or "Not" hides no claim."""
+        """A negation (NEGATION_WORDS and the rest, #707), read in a copy of
+        the text with every apostrophe as "'", outside every quote of a cited
+        value that holds another word: a value that is only "Missing" or "Not"
+        hides no claim, and one written unquoted is borrowed, not quoted."""
+        text = self.text.translate(_AS_APOSTROPHE)
+        quotes = [m.span() for m in _QUOTE.finditer(self.text)]
         spans = [
             span
-            for name in self._cited_names()
-            if _WORD_CHARACTER.search(_NEGATION.sub("", _dashes(_nfkc(name))))
-            for span in self._written_spans(name)
+            for name in self._cited_names(columns=False)
+            if _WORD_CHARACTER.search(_NEGATION.sub("", written := _negation_form(name)))
+            for span in _written_spans(written, text)
+            if any(qs <= span[0] and span[1] <= qe for qs, qe in quotes)
         ]
+        marked = any(
+            LEFT_OUT_MARKER in value for cite in self.cites for value in cite.stored_strings()
+        )
         return any(
             not any(s <= m.start() and m.end() <= e for s, e in spans)
-            for m in _NEGATION.finditer(self.text)
+            and not (
+                marked
+                and _LEFT_OUT_SAID.fullmatch(m.group())
+                and _NUMBER_BEFORE.search(text, 0, m.start())
+            )
+            for m in _NEGATION.finditer(text)
         )
 
     def _named(self, start: int, end: int) -> bool:
@@ -4198,6 +4299,22 @@ class _StatementCheck:
 
 
 # --- rule helpers ------------------------------------------------------------------
+
+
+def _negation_form(name: str) -> str:
+    """A cited value as the negation rule reads it: NFKC, every dash as "-"
+    and every apostrophe as "'"."""
+    return _dashes(_nfkc(name)).translate(_AS_APOSTROPHE)
+
+
+def _written_spans(name: str, text: str) -> list[tuple[int, int]]:
+    """Every place ``text`` writes ``name`` as whole words, case aside and with
+    any run of spaces between its words."""
+    pattern = r"\s+".join(re.escape(word) for word in name.split())
+    if not pattern:
+        return []
+    anchored = f"{_WORD_BEFORE}{pattern}{_WORD_AFTER}"
+    return [m.span() for m in re.finditer(anchored, text, re.IGNORECASE)]
 
 
 def _row_noun(result: Mapping[str, Any] | None, many: bool) -> tuple[str, ...]:
