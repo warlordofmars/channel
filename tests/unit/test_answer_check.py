@@ -280,7 +280,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 32
+    assert len(sentences) == len(ac.REASON_CODES) == 33
 
 
 # --- shape -----------------------------------------------------------------------
@@ -6842,6 +6842,10 @@ def test_the_refusal_points_at_the_count_statement_and_holds_no_data() -> None:
     assert result.reasons[0].code == "none_unsupported"
     assert "count statement" in message
     assert "not so" in message and "missing" in message
+    # #709: the next try may send only counts, so the way out is not to answer.
+    assert "the next try may send only count statements" in message
+    assert "don't submit an answer" in message
+    assert "say only what the cited cells hold" not in message
     assert "Secret" not in message and "note" not in message
 
 
@@ -6986,3 +6990,71 @@ def test_left_out_is_read_unless_a_cited_value_holds_the_marker() -> None:
 
 def test_a_failure_is_no_claim_of_none() -> None:
     assert_ok(check(stmt("It fails on mobile.", cell("r2", 1, "title", "Fix login")), reads=[R2]))
+
+
+# --- #709: a try may be shut to text statements ------------------------------------------
+
+
+def test_a_try_shut_to_text_refuses_every_text_statement() -> None:
+    zero = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    text = stmt('"Fix login" is open.', cell("r3", 1, "title", "Fix login"))
+    result = check_answer(
+        {"statements": [cstmt(), text]},
+        [zero, rows_read("r3")],
+        PROJECTS,
+        "station-a",
+        text_statements=False,
+    )
+    assert codes(result) == ["text_after_none"]
+    assert result.reasons[0].statement == 2
+    assert result.passed == (1,)
+    # Count statements alone still pass, and by default text is checked as ever.
+    assert check_answer(
+        {"statements": [cstmt()]}, [zero], PROJECTS, "station-a", text_statements=False
+    ).ok
+    assert check_answer({"statements": [text]}, [rows_read("r3")], PROJECTS, "station-a").ok
+
+
+def test_a_try_shut_to_text_refuses_a_malformed_text_statement_too() -> None:
+    result = check_answer(
+        {"statements": [{"text": "", "facts": []}]}, [], PROJECTS, None, text_statements=False
+    )
+    assert codes(result) == ["text_after_none"]
+
+
+def test_the_text_after_none_reason_holds_no_data_and_says_to_stop() -> None:
+    message = Reason("text_after_none", 2, None).message
+    assert message == (
+        "Statement 2 is a text statement, but the last try said that something is not so "
+        "or is missing, or said something of all the rows or of rows it did not cite, so "
+        "this try may send only count statements. If no count statement answers the "
+        "question, don't submit an answer."
+    )
+
+
+def test_a_claim_of_none_is_flagged_before_the_reasons_are_capped() -> None:
+    # Review of #709: 16 mismatched facts fill the capped list first.
+    facts = [cell("r2", 1, "status", f"x{i}") for i in range(16)]
+    result = check(stmt("It isn't closed.", *facts), reads=[R2])
+    assert len(result.reasons) == ac.MAX_REASONS
+    assert "none_unsupported" not in codes(result)
+    assert result.none_claimed is True
+    assert check(stmt("It is open.", STATUS1), reads=[R2]).none_claimed is False
+    assert check(stmt("It is closed.", STATUS1), reads=[R2]).none_claimed is False
+
+
+@pytest.mark.parametrize(
+    ("text", "claimed"),
+    [
+        ("It isn't closed \u2713", True),
+        ("No review is closed \u2713", True),
+        ("Every review is open \u2713", True),
+        ("The rest are open \u2713", True),
+        ("Only it is open \u2713", True),
+        ("It is open \u2713", False),
+    ],
+)
+def test_a_misshapen_statement_is_read_for_a_claim_of_none(text: str, claimed: bool) -> None:
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert codes(result) == ["shape"]
+    assert result.none_claimed is claimed

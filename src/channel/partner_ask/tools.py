@@ -280,6 +280,17 @@ TRY_AGAIN = (
     "support an answer, stop instead."
 )
 REFUSED_TWICE = "The answer was refused again. The question ends without an answer."
+# Sent after the reasons, in place of the passed statements' line and
+# TRY_AGAIN, when a refused try made a claim of none (#709): the last try may
+# not reword a "no", and the reasons asking for text no longer apply.
+COUNTS_ONLY = (
+    "Your answer said that something is not so or is missing, or said something of all "
+    "the rows or of rows it did not cite. So your last try may send only count "
+    "statements: no text statement, not even one that passed, and the reasons above "
+    "that ask you to change text no longer apply. You may first make the read a count "
+    "statement needs, filtered with where to exactly what the question asks. If no "
+    "count statement answers the question, stop instead."
+)
 # Sent as the next message when the model's reply was cut off at its output cap.
 CUT_OFF = (
     "Your last reply was cut off: it was longer than you may write at once, so nothing "
@@ -352,6 +363,9 @@ class AskSession:
     finished: bool = False
     # Each refused try's codes, in order (see :func:`try_codes`).
     refusals: list[tuple[str, ...]] = field(default_factory=list)
+    # A refused try drew none_unsupported: the next may send only count
+    # statements, so a true "no" can't be reworded into a false claim (#709).
+    counts_only: bool = False
 
     def cut_off(self, can_go_on: bool) -> bool:
         """Count a reply cut off at the model's output cap as a refused try.
@@ -440,18 +454,25 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.projects,
         session.station_hint,
         question=session.question,
+        text_statements=not session.counts_only,
     )
     if result.ok:
         session.passed = result
         session.finish(tool_context)
         return _result(PASSED, ok=True)
-    session.refusals.append(try_codes(reason.code for reason in result.reasons))
+    codes = [reason.code for reason in result.reasons]
+    # The claim of none counts even where the capped reasons left it out.
+    session.refusals.append(try_codes([*codes, *(["none_unsupported"] * result.none_claimed)]))
     if session.tries >= MAX_TRIES:
         session.finish(tool_context)
         return _result(REFUSED_TWICE, ok=False)
     reasons = "\n".join(f"- {reason.message}" for reason in result.reasons)
-    passed = passed_text(result.passed)
-    lines = [REFUSED_ONCE, reasons, *([passed] if passed else []), TRY_AGAIN]
+    if result.none_claimed:
+        session.counts_only = True
+        lines = [REFUSED_ONCE, reasons, COUNTS_ONLY]
+    else:
+        passed = passed_text(result.passed)
+        lines = [REFUSED_ONCE, reasons, *([passed] if passed else []), TRY_AGAIN]
     return _result("\n".join(lines), ok=False)
 
 
