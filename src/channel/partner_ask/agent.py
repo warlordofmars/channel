@@ -184,7 +184,10 @@ asks; to say there are none, filter it to exactly what is missing. For the highe
 latest or earliest, send an order statement instead of text: \
 {{"order": {{"read": "rN", "name": "<column>"}}}}, for a read sorted by the one column the \
 question orders by, with name the column that names the row (its title, name or date). Code \
-writes its sentence from the read's first row. A text statement may \
+writes its sentence from the read's first row. Give that row's other cells the question asks \
+for, such as a time or a place, in a text statement without the order word. Leave limit \
+unset on a read for an order statement, so every matching row is compared and given. A text \
+statement may \
 not give a count, in digits or in words. Nor may a text statement say, in any words, that \
 something is not so, is missing, is left out or is all there is (no, not, never, nothing, \
 without, missing, unknown, only, just, except, pending, or a word ending in n't). To answer \

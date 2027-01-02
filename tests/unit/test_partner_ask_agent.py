@@ -1198,6 +1198,13 @@ def test_the_prompt_offers_the_order_statement() -> None:
         "column the question orders by, with name the column that names the row (its title, "
         "name or date). Code writes its sentence from the read's first row." in template
     )
+    # #713: with order words gone from text, the row's other cells need their
+    # own text statement, and a limited read leaves a filtered order partial.
+    assert (
+        "Give that row's other cells the question asks for, such as a time or a place, in a "
+        "text statement without the order word. Leave limit unset on a read for an order "
+        "statement, so every matching row is compared and given." in template
+    )
     assert "A cited value that holds such words may be quoted whole, in quote marks." in template
 
 

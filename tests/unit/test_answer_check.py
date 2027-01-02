@@ -7543,3 +7543,45 @@ def test_the_order_statement_is_the_way_to_say_it() -> None:
         ostmt(name="title"), stmt("It is open.", cell("r2", 1, "status", "open")), reads=[_top()]
     )
     assert _written(result) == ['"Fix login" has the highest score, 9.', "It is open."]
+
+
+def test_a_next_appointment_is_an_order_statement_and_its_times_a_text_statement() -> None:
+    # The partner's appointments keep the day and the start apart; "next" is a
+    # filtered order statement, and the time a text line beside it (#713).
+    appts = {"one": "appointment", "many": "appointments"}
+    rows = [
+        {
+            **row(3, title="Dentist check-up", date="Mon 2027-01-04", start="09:15"),
+            "with": "Dr. Sample",
+        },
+        {
+            **row(9, title="Dentist check-up", date="Mon 2027-02-15", start="10:00"),
+            "with": "Dr. Sample",
+        },
+    ]
+    where = [
+        {"field": "title", "op": "contains", "value": "Dentist"},
+        {"field": "date", "op": ">=", "value": "2027-01-02"},
+    ]
+
+    def read(**extra: Any) -> RecordedRead:
+        args = {"station": "station-a", "id": "table-a", "where": where, "sort": ["date", "start"]}
+        return rows_read("r2", rows, args={**args, **extra.pop("args", {})}, row_is=appts, **extra)
+
+    text = stmt(
+        "It starts at 09:15 with Dr. Sample.",
+        cell("r2", 3, "start", "09:15"),
+        cell("r2", 3, "with", "Dr. Sample"),
+    )
+    complete = read(total=2)
+    result = check(ostmt(name="title"), text, reads=[complete])
+    assert _written(result) == [
+        'Of the appointments that have title containing "Dentist" and have date on or after '
+        '"2027-01-02", "Dentist check-up" has the earliest date, Mon 2027-01-04.',
+        "It starts at 09:15 with Dr. Sample.",
+    ]
+    # Every matching row given: not partial, though the where keeps it from exact.
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, complete) == [False, False]
+    limited = read(total=2, complete=False, args={"limit": 1})
+    assert _partial(check(ostmt(name="title"), text, reads=[limited]), limited) == [True, True]
