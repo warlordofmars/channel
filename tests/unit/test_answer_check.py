@@ -280,7 +280,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 33
+    assert len(sentences) == len(ac.REASON_CODES) == 35
 
 
 # --- shape -----------------------------------------------------------------------
@@ -6843,7 +6843,7 @@ def test_the_refusal_points_at_the_count_statement_and_holds_no_data() -> None:
     assert "count statement" in message
     assert "not so" in message and "missing" in message
     # #709: the next try may send only counts, so the way out is not to answer.
-    assert "the next try may send only count statements" in message
+    assert "the next try may send only count or order statements" in message
     assert "don't submit an answer" in message
     assert "say only what the cited cells hold" not in message
     assert "Secret" not in message and "note" not in message
@@ -7027,8 +7027,8 @@ def test_the_text_after_none_reason_holds_no_data_and_says_to_stop() -> None:
     assert message == (
         "Statement 2 is a text statement, but the last try said that something is not so "
         "or is missing, or said something of all the rows or of rows it did not cite, so "
-        "this try may send only count statements. If no count statement answers the "
-        "question, don't submit an answer."
+        "this try may send only count or order statements. If none answers the question, "
+        "don't submit an answer."
     )
 
 
@@ -7058,3 +7058,285 @@ def test_a_misshapen_statement_is_read_for_a_claim_of_none(text: str, claimed: b
     result = check(stmt(text, STATUS1), reads=[R2])
     assert codes(result) == ["shape"]
     assert result.none_claimed is claimed
+
+
+# --- order statements (#711) -------------------------------------------------------------
+# Code writes the highest, lowest, latest or earliest from a sorted read's
+# first row, as it writes counts (#694); v2 §7 (b) sets when it is exact.
+
+DAYS_NOUN = {"one": "day", "many": "days"}
+DAY_ROWS = (
+    row(1, day="Tue 2026-12-22", kwh=31.7),
+    row(2, day="Mon 2026-12-21", kwh=25.3),
+)
+
+
+def ostmt(read: str = "r2", name: Any = _UNSET, project: str | None = None) -> dict[str, Any]:
+    order: dict[str, Any] = {"read": read}
+    if name is not _UNSET:
+        order["name"] = name
+    return {"order": order, "project": project}
+
+
+def _ordered_read(
+    *keys: str,
+    rows: Any = DAY_ROWS,
+    row_is: Any = DAYS_NOUN,
+    total: Any = 300,
+    complete: bool = False,
+    **args: Any,
+) -> RecordedRead:
+    return rows_read(
+        "r2",
+        rows,
+        args={"station": "station-a", "id": "table-a", "sort": list(keys), **args},
+        row_is=row_is,
+        total=total,
+        complete=complete,
+    )
+
+
+def test_an_order_statement_is_written_from_the_first_row() -> None:
+    read = _ordered_read("-kwh")
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    statement = result.statements[0]
+    assert statement.exact_reads == frozenset({"r2"})
+    assert [(f.kind, f.row, f.column, f.value) for f in statement.facts] == [
+        ("cell", ref(1), "kwh", 31.7),
+        ("cell", ref(1), "day", "Tue 2026-12-22"),
+    ]
+    # §7 (b): the first row of a sorted read, with a second that differs.
+    assert _partial(result, read) == [False]
+
+
+@pytest.mark.parametrize(
+    ("keys", "rows", "name", "text"),
+    [
+        (("kwh",), (DAY_ROWS[1], DAY_ROWS[0]), "day", "Mon 2026-12-21 has the lowest kwh, 25.3."),
+        (
+            ("-due",),
+            (
+                row(1, title="Update docs", due="Tue 2027-01-12"),
+                row(2, title="Fix login", due="Mon 2027-01-11"),
+            ),
+            "title",
+            '"Update docs" has the latest due, Tue 2027-01-12.',
+        ),
+        (
+            ("when",),
+            (
+                row(1, title="Check-up", when="Mon 2027-01-04T09:15:00-05:00"),
+                row(2, title="Eye test", when="Tue 2027-01-05T15:30:00-05:00"),
+            ),
+            "title",
+            '"Check-up" has the earliest when, Mon 2027-01-04T09:15:00-05:00.',
+        ),
+        (("-kwh",), DAY_ROWS, None, "The highest kwh is 31.7."),
+        (("-kwh", "day"), DAY_ROWS, "day", "Tue 2026-12-22 has the highest kwh, 31.7."),
+        (
+            ("-temp_f",),
+            (row(1, room=7, temp_f=-5), row(2, room=8, temp_f=-6.5)),
+            "room",
+            "7 has the highest temp f, -5.",
+        ),
+        (
+            ("-kwh",),
+            (row(1, day="Tue 2026-12-22", kwh=61.0), DAY_ROWS[1]),
+            "day",
+            "Tue 2026-12-22 has the highest kwh, 61.0.",
+        ),
+    ],
+)
+def test_order_words_follow_the_value_and_the_direction(
+    keys: tuple[str, ...], rows: Any, name: Any, text: str
+) -> None:
+    statement = ostmt() if name is None else ostmt(name=name)
+    assert _written(check(statement, reads=[_ordered_read(*keys, rows=rows)])) == [text]
+
+
+def test_an_order_statement_says_the_reads_filters_first() -> None:
+    rows = (
+        row(1, title="Fix login", status="open", score=6.5),
+        row(2, title="Update docs", status="open", score=3),
+    )
+    read = _ordered_read("-score", rows=rows, row_is=None, where=[OPEN])
+    result = check(ostmt(name="title"), reads=[read])
+    assert _written(result) == [
+        'Of the reviews that have status "open", "Fix login" has the highest score, 6.5.'
+    ]
+    # §7 (b) needs no where: the filter says nothing of the rows it left out.
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+def test_a_tie_with_the_second_row_is_said_and_is_not_exact() -> None:
+    rows = (DAY_ROWS[0], row(2, day="Mon 2026-12-21", kwh=31.7))
+    read = _ordered_read("-kwh", rows=rows)
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == [
+        "Tue 2026-12-22 has the highest kwh, 31.7, as does at least one other day."
+    ]
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, read) == [True]
+
+
+@pytest.mark.parametrize(
+    ("rows", "total", "exact"),
+    [
+        ((DAY_ROWS[0],), 1, True),  # the only matching row
+        ((DAY_ROWS[0],), 300, False),  # no second row given: a tie can't be ruled out
+        (DAY_ROWS, 300, True),
+    ],
+)
+def test_an_order_statement_is_exact_only_as_v2_7b_says(rows: Any, total: int, exact: bool) -> None:
+    read = _ordered_read("-kwh", rows=rows, total=total)
+    result = check(ostmt(name="day"), reads=[read])
+    assert result.statements[0].exact_reads == (frozenset({"r2"}) if exact else frozenset())
+    assert _partial(result, read) == [not exact]
+
+
+def test_dates_on_the_same_day_are_a_tie_for_exactness() -> None:
+    rows = (
+        row(1, title="Fix login", due="Mon 2027-01-11"),
+        row(2, title="Update docs", due="Mon 2027-01-11T10:00:00-05:00"),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("due", rows=rows)])
+    # The strings differ, so no tie is said; the day is the same, so not exact.
+    assert _written(result) == ['"Fix login" has the earliest due, Mon 2027-01-11.']
+    assert result.statements[0].exact_reads == frozenset()
+
+
+@pytest.mark.parametrize(
+    ("read", "statement"),
+    [
+        (rows_read("r2", DAY_ROWS, row_is=DAYS_NOUN), ostmt(name="day")),  # not sorted
+        (_ordered_read("-kwh", text="cold"), ostmt(name="day")),
+        (_ordered_read("-kwh", count_by="day"), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=None)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=True)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh="high")]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="A", kwh=[3, 4])]), ostmt(name="day")),
+        (
+            _ordered_read("-kwh", rows=[row(1, day="A", kwh="Tue 2027-01-04 (a Monday)")]),
+            ostmt(name="day"),
+        ),
+        (_ordered_read("-kwh"), ostmt(name="owner")),  # no such column
+        (_ordered_read("-kwh", rows=[row(1, day=True, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day=None, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day='A "b" c', kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-kwh", rows=[row(1, day="x" * 200, kwh=3)]), ostmt(name="day")),
+        (_ordered_read("-data.kwh", rows=[row(1, day="A", data={"kwh": 3})]), ostmt(name="day")),
+        (_ordered_read("-kwh", row_is={"one": "no", "many": "nos"}), ostmt(name="day")),
+        (_ordered_read("-kwh", where=[{"field": "day", "op": "~", "value": 1}]), ostmt(name="day")),
+        (_ordered_read("-kwh", where="odd"), ostmt(name="day")),
+        (_ordered_read(7), ostmt(name="day")),
+        (_ordered_read("-"), ostmt(name="day")),
+        (map_read("r2"), ostmt()),
+    ],
+)
+def test_an_order_it_cant_say_is_unwritable(read: RecordedRead, statement: dict[str, Any]) -> None:
+    assert_only(check(statement, reads=[read]), "order_unwritable")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"not_ordered": 3}, {"not_compared": 2}, {"empty_columns": ["kwh"]}],
+)
+def test_an_order_the_read_cant_vouch_for_is_unsure(extra: dict[str, Any]) -> None:
+    read = _ordered_read("-kwh")
+    read.result.update(extra)
+    assert_only(check(ostmt(name="day"), reads=[read]), "order_unsure")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        {"order": {"read": "r2", "name": 3}, "project": None},
+        {"order": {"read": "r2", "extra": 1}, "project": None},
+        {"order": {"name": "day"}, "project": None},
+        {"order": "r2", "project": None},
+        {"order": {"read": "r2"}, "project": 7},
+        {"order": {"read": "r2"}, "text": "Tue is the highest.", "project": None},
+        {"order": {"read": "r2"}, "facts": [{"read": "r2"}], "project": None},
+        {"order": {"read": "r2"}, "count": {"read": "r2"}, "project": None},
+    ],
+)
+def test_an_order_statement_of_the_wrong_shape_is_refused(statement: dict[str, Any]) -> None:
+    assert_only(check(statement, reads=[_ordered_read("-kwh")]), "shape")
+
+
+def test_an_order_statement_may_leave_text_and_facts_empty() -> None:
+    statement = {"order": {"read": "r2", "name": "day"}, "text": None, "facts": [], "project": None}
+    assert _written(check(statement, reads=[_ordered_read("-kwh")])) == [
+        "Tue 2026-12-22 has the highest kwh, 31.7."
+    ]
+
+
+def test_an_order_statement_on_a_read_never_made_or_failed_is_refused() -> None:
+    assert_only(check(ostmt(read="r9"), reads=[_ordered_read("-kwh")]), "unknown_read")
+    failed = RecordedRead("r2", "rows", {"sort": ["-kwh"]}, None)
+    assert_only(check(ostmt(), reads=[failed]), "read_failed")
+
+
+def test_an_order_statement_keeps_the_project_rules() -> None:
+    result = check(ostmt(name="day", project="project-z"), reads=[_ordered_read("-kwh")])
+    assert result.ok is False and "unknown_project" in codes(result)
+    result = check(ostmt(name="day", project="project-a"), reads=[_ordered_read("-kwh")])
+    assert result.statements[0].project == "project-a"
+
+
+def test_an_order_sentence_too_long_to_say_is_unwritable() -> None:
+    long_noun = {"one": "reading", "many": "readings"}
+    where = [{"field": f"c{i}", "op": "=", "value": "v" * 40} for i in range(10)]
+    rows = [row(1, day="A", kwh=3, **{f"c{i}": "v" * 40 for i in range(10)})]
+    read = _ordered_read("-kwh", rows=rows, row_is=long_noun, where=where)
+    assert_only(check(ostmt(name="day"), reads=[read]), "order_unwritable")
+
+
+def test_an_order_statement_passes_beside_text_and_counts() -> None:
+    read = _ordered_read("-kwh")
+    result = check(
+        ostmt(name="day"),
+        stmt("It used 31.7 kWh.", cell("r2", 1, "kwh", 31.7)),
+        reads=[read],
+    )
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7.", "It used 31.7 kWh."]
+
+
+def test_the_order_reasons_hold_no_data() -> None:
+    for code in ("order_unwritable", "order_unsure"):
+        message = Reason(code, 1, None).message
+        assert message.startswith("Statement 1 ")
+        assert "kwh" not in message and "31.7" not in message
+
+
+@pytest.mark.parametrize(
+    ("keys", "rows"),
+    [
+        (("-kwh",), (DAY_ROWS[1], DAY_ROWS[0])),  # 31.7 given after 25.3
+        (("kwh",), DAY_ROWS),
+        (
+            ("-due",),
+            (
+                row(1, title="Fix login", due="Mon 2027-01-11"),
+                row(2, title="Update docs", due="Tue 2027-01-12"),
+            ),
+        ),
+    ],
+)
+def test_rows_given_out_of_order_make_an_order_unsure(keys: tuple[str, ...], rows: Any) -> None:
+    # The partner sorts (§4.2), but Channel never says a first row is the
+    # highest while a later given row is higher.
+    assert_only(check(ostmt(), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+def test_a_later_row_of_another_kind_or_the_same_day_does_not_count_against_the_order() -> None:
+    rows = (
+        row(1, title="Fix login", due="Tue 2027-01-12"),
+        row(2, title="Update docs", due="Tue 2027-01-12T10:00:00-05:00"),
+        row(3, title="Sort code", due=None),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("-due", rows=rows)])
+    assert _written(result) == ['"Fix login" has the latest due, Tue 2027-01-12.']

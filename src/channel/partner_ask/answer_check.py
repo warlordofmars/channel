@@ -73,6 +73,24 @@ How the text is read:
   ("half", "thousands"), a date, a month or a weekday, and nothing is
   taken from ``about`` or a description. A column of a read the statement
   does not cite lists nothing.
+- **Code writes every order it is sent (#711).** The highest, lowest,
+  latest or earliest may be an order statement: ``{"order": {"read":
+  "rN", "name": "<column>"}, "project": ...}``, text and facts only null or
+  empty. Channel writes it from the ``rows`` read's first row, in its first
+  sort column: highest or lowest for a number, latest or earliest for a
+  §4.2 date or time (``ORDER_WORDS``), and no other kind of value. The
+  optional ``name`` column's cell names the row, a date or number as it is
+  and any other text quoted as a filter value is; with none, "The highest
+  kwh is 31.7." The read's filters lead ('Of the reviews that have status
+  "open", ...'), in the count sentence's words, and a tie with the given
+  second row adds ", as does at least one other <row>". A search, a
+  ``count_by``, no row, or a value, name, filter, column or row word it
+  can't say is ``order_unwritable``; ``not_ordered``, ``not_compared`` or
+  the sort column in ``empty_columns`` is ``order_unsure``. Its facts are
+  the first row's cells, and its read is exact for it (§7 (b)) only with
+  no ``where``, and a second row whose value differs (a date by its day)
+  or a total of 1. The sentence meets the text rules and the project rules
+  as a count's does.
 - **Code writes every count (#694).** A count, or a claim that there are
   none, is a count statement: ``{"count": {"read": "rN"}, "project": ...}``,
   with ``"key"`` for one entry of a ``count_by`` read; a left-out project is
@@ -349,6 +367,7 @@ list of the general words), and lives in this module.
 from __future__ import annotations
 
 import dataclasses
+import json
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -395,6 +414,8 @@ REASON_CODES = (
     "count_in_text",
     "count_unsure",
     "count_unwritable",
+    "order_unwritable",
+    "order_unsure",
     "none_unsupported",
     "text_after_none",
     "word_search_none",
@@ -1954,14 +1975,26 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "or pending, or one ending in n't), or says something of all, every, each or both "
             "rows, or of rows it does not cite. A text statement may not. To say there are "
             "none, send a count statement for a read filtered to exactly what is missing, and "
-            "code writes the sentence: the next try may send only count statements. If no "
-            "count statement answers the question, don't submit an answer."
+            "code writes the sentence: the next try may send only count or order statements. "
+            "If none answers the question, don't submit an answer."
         ),
         "text_after_none": (
             "is a text statement, but the last try said that something is not so or is "
             "missing, or said something of all the rows or of rows it did not cite, so this "
-            "try may send only count statements. If no count statement answers the question, "
+            "try may send only count or order statements. If none answers the question, "
             "don't submit an answer."
+        ),
+        "order_unwritable": (
+            "is an order statement that can't be written: its read is not sorted, searched "
+            "words or counted by a column, or gave no row; or the first row's value in the "
+            "first sort column is not a number, a date or a time; or its name column, filters "
+            "or row words can't be said. Read again, sorted by the one column the question "
+            "orders by, and name the row by a plain column such as its title, name or date."
+        ),
+        "order_unsure": (
+            "is an order statement from a read that could not put every row in order or "
+            "compare every row, or whose sort column no row holds anything in, so it can't "
+            "say which row is first. Read again so that every row can be ordered and compared."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
@@ -2083,6 +2116,12 @@ def _check(
     for position, raw_statement in enumerate(raw, start=1):
         if isinstance(raw_statement, Mapping) and "count" in raw_statement:
             statement, found = _count_statement(raw_statement, position, context, inherited)
+            reasons.extend(found)
+            if statement is None:
+                continue
+            statements.append(statement)
+        elif isinstance(raw_statement, Mapping) and "order" in raw_statement:
+            statement, found = _order_statement(raw_statement, position, context, inherited)
             reasons.extend(found)
             if statement is None:
                 continue
@@ -3075,6 +3114,22 @@ def _count_entry(result: Mapping[str, Any], key: Any) -> Mapping[str, Any] | Non
 _NO_KEY: Any = object()  # a count statement with no ``key``: the read's total
 _COUNT_STATEMENT_FIELDS = frozenset({"count", "project", "text", "facts"})
 _COUNT_FIELDS = frozenset({"read", "key"})
+_ORDER_STATEMENT_FIELDS = frozenset({"order", "project", "text", "facts"})
+_ORDER_FIELDS = frozenset({"read", "name"})
+# A §4.2 date or time, whole: an optional short weekday, the date, and an
+# optional clock and offset. Nothing else, so no claim can ride in it.
+_ORDER_DATE = re.compile(
+    r"(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) )?[0-9]{4}-[0-9]{2}-[0-9]{2}"
+    r"(?:T[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:[0-9]{2})?)?"
+)
+# Channel owns this list: the order words an order statement says, by the
+# kind of value and whether the read is sorted largest or latest first.
+ORDER_WORDS = {
+    ("number", True): "highest",
+    ("number", False): "lowest",
+    ("date", True): "latest",
+    ("date", False): "earliest",
+}
 _NUMBER_OPS = {"<": "less than", "<=": "at most", ">": "more than", ">=": "at least"}
 # What the model or the partner chose goes into a code-written sentence only
 # as a quoted value or a plain name, never as a sentence of its own: no quote
@@ -3157,6 +3212,226 @@ def _count_statement(
     check.counted = True
     check._projects()
     return (statement if not check.reasons else None), check.reasons
+
+
+def _order_statement(
+    raw: Mapping[str, Any], position: int, context: _Context, inherited: str | None
+) -> tuple[Statement | None, list[Reason]]:
+    """Check an order statement and write its sentence from its read's first row (#711)."""
+    parsed = _parse_order(raw)
+    if parsed is None:
+        return None, [Reason("shape", position, None)]
+    read_id, name, project = parsed
+    read = context.reads.get(read_id)
+    if read is None:
+        return None, [Reason("unknown_read", position, None)]
+    if read.result is None:
+        return None, [Reason("read_failed", position, None)]
+    written = _order_text(read, name)
+    if isinstance(written, str):
+        return None, [Reason(written, position, None)]
+    text, facts, exact = written
+    statement = Statement(
+        text=text,
+        project=project,
+        facts=facts,
+        exact_reads=frozenset({read_id}) if exact else frozenset(),
+    )
+    check = _StatementCheck(statement, position, context, inherited)
+    check.counted = True  # no pronoun carries a project: read as an earlier one's
+    check._projects()
+    return (statement if not check.reasons else None), check.reasons
+
+
+def _parse_order(raw: Mapping[str, Any]) -> tuple[str, str | None, str | None] | None:
+    """An order statement's read, name column (or None) and project, or None
+    when its shape is wrong. Text and facts only as null or empty."""
+    order, project = raw.get("order"), raw.get("project")
+    if not set(raw) <= _ORDER_STATEMENT_FIELDS or not (project is None or isinstance(project, str)):
+        return None
+    if raw.get("text") is not None or raw.get("facts") not in (None, [], ()):
+        return None
+    if not isinstance(order, Mapping) or not set(order) <= _ORDER_FIELDS:
+        return None
+    read, name = order.get("read"), order.get("name")
+    if not (isinstance(read, str) and _READ_ID.fullmatch(read)):
+        return None
+    if name is not None and not isinstance(name, str):
+        return None
+    return read, name, project
+
+
+def _order_text(read: RecordedRead, name: str | None) -> tuple[str, tuple[Fact, ...], bool] | str:
+    """An order statement's sentence, facts and whether its read is exact for
+    it (§7 (b)), or the reason code when it can't be said."""
+    args = read.args if isinstance(read.args, Mapping) else _EMPTY
+    result = read.result if isinstance(read.result, Mapping) else None
+    sort = args.get("sort")
+    raw_where = args.get("where")
+    if (
+        read.tool != "rows"
+        or result is None
+        or not (isinstance(sort, (list, tuple)) and sort and isinstance(sort[0], str))
+        or args.get("text") is not None
+        or args.get("count_by") is not None
+        or not (
+            raw_where is None
+            or (
+                isinstance(raw_where, (list, tuple))
+                and all(isinstance(where, Mapping) for where in raw_where)
+            )
+        )
+    ):
+        return "order_unwritable"
+    key = sort[0]
+    descending = key.startswith("-")
+    column = key[1:] if descending else key
+    empty = result.get("empty_columns")
+    empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
+    unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
+    if (
+        _truthy(result.get("not_ordered"))
+        or _truthy(result.get("not_compared"))
+        or unreadable
+        or column in empty_names
+    ):
+        return "order_unsure"
+    rows = _as_list(result.get("rows"))
+    first = rows[0] if rows and isinstance(rows[0], Mapping) else None
+    filters = _said_once(list(raw_where or ()))
+    columns = set(_column_names(args, result))
+    named = [column] if name is None else [column, name]
+    if (
+        first is None
+        or not isinstance(first.get("ref"), str)
+        or any("." in part or part not in columns or part not in first for part in named)
+        or any(where.get("field") not in columns for where in filters)
+    ):
+        return "order_unwritable"
+    value = first[column]
+    kind = _order_kind(value)
+    column_words = _said_name(column)
+    nouns = _row_nouns(result)
+    conditions = [_filter_words(where, True, False) for where in filters]
+    name_value = first.get(name) if name is not None else None
+    name_words = None if name is None else _name_words(name_value)
+    if (
+        kind is None
+        or column_words is None
+        or nouns is None
+        or any(condition is None for condition in conditions)
+        or (name is not None and name_words is None)
+    ):
+        return "order_unwritable"
+    # The partner sorts (§4.2); Channel still never calls the first row the
+    # highest while a later row it gave is higher.
+    later = [other.get(column) for other in rows[1:] if isinstance(other, Mapping)]
+    if any(_beyond(kind, descending, value, other) for other in later):
+        return "order_unsure"
+    one, many = nouns
+    word = ORDER_WORDS[(kind, descending)]
+    said = _order_value(value)
+    second = rows[1] if len(rows) > 1 and isinstance(rows[1], Mapping) else None
+    second_value = second.get(column) if second is not None else None
+    if name_words is None:
+        body = f"the {word} {column_words} is {said}"
+    else:
+        body = f"{name_words} has the {word} {column_words}, {said}"
+        if second is not None and _same_value(value, second_value):
+            body += f", as does at least one other {one}"
+    prefix = (
+        f"Of the {many} that {' and '.join(str(c) for c in conditions)}, " if conditions else ""
+    )
+    text = f"{prefix}{body}."
+    text = text[0].upper() + text[1:]
+    checked = _dashes(_nfkc(text))
+    if (
+        len(text) > MAX_TEXT_CHARS
+        or _outside_allowlist(text)
+        or _WEB.search(checked)
+        or _MARKUP.search(checked)
+    ):
+        return "order_unwritable"
+    ref = str(first["ref"])
+    facts = [Fact(read.id, "cell", value, row=ref, column=column)]
+    if name is not None:
+        facts.append(Fact(read.id, "cell", name_value, row=ref, column=name))
+    total = _num(result.get("total"))
+    # §7 (b): no where (the search and not_ordered are refused above), and
+    # a second row that differs, or the only matching row.
+    differs = second is not None and _differs(kind, value, second_value)
+    exact = not raw_where and (total == 1 or differs)
+    return text, tuple(facts), exact
+
+
+def _order_kind(value: Any) -> str | None:
+    """ "number", "date" (a §4.2 date or time) or None for any other value."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str) and _ORDER_DATE.fullmatch(value):
+        day = _parse_date(_ISO_DATE.search(value).group())  # type: ignore[union-attr]
+        return "date" if day is not None else None
+    return None
+
+
+def _order_value(value: Any) -> str:
+    """A number or a date as the sentence writes it: exactly as given."""
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+def _name_words(value: Any) -> str | None:
+    """The cell naming the first row: a date or number as given, other text
+    quoted (as a filter value is), or None when it can't be said."""
+    if _order_kind(value) is not None:
+        return _order_value(value)
+    if isinstance(value, str) and value.strip():
+        return _quoted(value)
+    return None
+
+
+def _row_nouns(result: Mapping[str, Any]) -> tuple[str, str] | None:
+    row_is = result.get("row_is")
+    one = row_is.get("one") if isinstance(row_is, Mapping) else None
+    many = row_is.get("many") if isinstance(row_is, Mapping) else None
+    words = [" ".join(word.split()) if isinstance(word, str) else "" for word in (one, many)]
+    if not all(_plain_noun(word) for word in words):
+        return None
+    return words[0], words[1]
+
+
+def _same_value(first: Any, second: Any) -> bool:
+    """The same value, for saying a tie: equal numbers or identical text."""
+    if _order_kind(first) == "number" and _order_kind(second) == "number":
+        return bool(first == second)
+    return isinstance(second, str) and first == second
+
+
+def _beyond(kind: str, descending: bool, first: Any, other: Any) -> bool:
+    """``other`` is of the same kind as ``first`` and further along the order
+    than it: higher or later when sorted down, lower or earlier when up.
+    Dates by their day."""
+    if _order_kind(other) != kind:
+        return False
+    if kind == "number":
+        return bool(other > first) if descending else bool(other < first)
+    day, other_day = _ISO_DATE.search(first), _ISO_DATE.search(other)
+    if day is None or other_day is None:
+        return False
+    return other_day.group() > day.group() if descending else other_day.group() < day.group()
+
+
+def _differs(kind: str, first: Any, second: Any) -> bool:
+    """The second row's value is not the first's: for exactness, a date
+    differs only by its day, and a value of no kind always differs."""
+    if _order_kind(second) != kind:
+        return True
+    if kind == "number":
+        return bool(first != second)
+    day = _ISO_DATE.search(first)
+    other = _ISO_DATE.search(second)
+    return day is None or other is None or day.group() != other.group()
 
 
 def _count_text(
@@ -3276,8 +3551,8 @@ def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | N
     """
     # The field is a column the read bears out (checked before), so a text.
     field, op, value = str(where.get("field")), where.get("op"), where.get("value")
-    name = " ".join(re.sub(r"[_.]+", " ", field).split())
-    if not (len(name) <= MAX_NAME_CHARS and _PLAIN_NAME.fullmatch(name)):
+    name = _said_name(field)
+    if name is None:
         return None
     have = "have" if plural else "has"
     if op in ("=", "!=") and value is None:
@@ -3311,6 +3586,14 @@ def _filter_words(where: Mapping[str, Any], plural: bool, zero: bool) -> str | N
         words_for = _NUMBER_OPS if _num(value) is not None else _TEXT_OPS
         return f"{have} {name} {words_for[op]} {written}"
     return None
+
+
+def _said_name(field: str) -> str | None:
+    """A column as a sentence says it ("temp f"), or None when it can't be."""
+    name = " ".join(re.sub(r"[_.]+", " ", field).split())
+    if not (len(name) <= MAX_NAME_CHARS and _PLAIN_NAME.fullmatch(name)):
+        return None
+    return name
 
 
 def _value_words(value: Any) -> str | None:

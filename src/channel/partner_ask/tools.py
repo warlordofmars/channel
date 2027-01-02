@@ -85,7 +85,9 @@ SUBMIT_DESCRIPTION = (
     "is never shown. Plain code checks every statement against this question's reads "
     "before anything is shown. If the answer is refused, you get the reasons and one "
     'more try. Give a count, or that there are none, only as a count statement, {"count": '
-    '{"read": "rN"}}: code writes its sentence from that read\'s own filters. A text '
+    '{"read": "rN"}}: code writes its sentence from that read\'s own filters. Give the '
+    'highest, lowest, latest or earliest as an order statement, {"order": {"read": "rN", '
+    '"name": "<column>"}}, for a read sorted by that column. A text '
     "statement may not say that something is not so or is missing, but may quote a cited "
     "value whole."
 )
@@ -165,7 +167,8 @@ SUBMIT_SCHEMA: dict[str, Any] = {
             "type": "array",
             "description": (
                 "1 to 8 statements, in the order to show them. Each is a text statement "
-                "(text, project, facts) or a count statement (count, project)."
+                "(text, project, facts), a count statement (count, project) or an order "
+                "statement (order, project)."
             ),
             "items": {
                 "type": "object",
@@ -180,6 +183,27 @@ SUBMIT_SCHEMA: dict[str, Any] = {
                             "read": {"type": "string", "description": "A rows read id, like r2."},
                             "key": {
                                 "description": "For a count_by read: the counts entry's value."
+                            },
+                        },
+                        "required": ["read"],
+                    },
+                    "order": {
+                        "type": "object",
+                        "description": (
+                            "An order statement, instead of text and facts: code writes the "
+                            "highest, lowest, latest or earliest from this sorted read's first "
+                            "row, in its first sort column."
+                        ),
+                        "properties": {
+                            "read": {
+                                "type": "string",
+                                "description": "A rows read id, like r2, sorted by one column.",
+                            },
+                            "name": {
+                                "type": "string",
+                                "description": (
+                                    "The column whose cell names the row: its title, name or date."
+                                ),
                             },
                         },
                         "required": ["read"],
@@ -285,11 +309,11 @@ REFUSED_TWICE = "The answer was refused again. The question ends without an answ
 # not reword a "no", and the reasons asking for text no longer apply.
 COUNTS_ONLY = (
     "Your answer said that something is not so or is missing, or said something of all "
-    "the rows or of rows it did not cite. So your last try may send only count "
+    "the rows or of rows it did not cite. So your last try may send only count or order "
     "statements: no text statement, not even one that passed, and the reasons above "
-    "that ask you to change text no longer apply. You may first make the read a count "
-    "statement needs, filtered with where to exactly what the question asks. If no "
-    "count statement answers the question, stop instead."
+    "that ask you to change text no longer apply. You may first make the read one "
+    "needs, filtered with where to exactly what the question asks. If none answers the "
+    "question, stop instead."
 )
 # Sent as the next message when the model's reply was cut off at its output cap.
 CUT_OFF = (

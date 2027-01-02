@@ -571,11 +571,11 @@ async def test_other_refusals_still_allow_text_on_the_last_try() -> None:
 def test_the_counts_only_text_says_what_the_last_try_may_send() -> None:
     assert tl.COUNTS_ONLY == (
         "Your answer said that something is not so or is missing, or said something of all "
-        "the rows or of rows it did not cite. So your last try may send only count "
+        "the rows or of rows it did not cite. So your last try may send only count or order "
         "statements: no text statement, not even one that passed, and the reasons above "
-        "that ask you to change text no longer apply. You may first make the read a count "
-        "statement needs, filtered with where to exactly what the question asks. If no "
-        "count statement answers the question, stop instead."
+        "that ask you to change text no longer apply. You may first make the read one "
+        "needs, filtered with where to exactly what the question asks. If none answers the "
+        "question, stop instead."
     )
 
 
@@ -633,3 +633,33 @@ async def test_a_misshapen_statement_with_no_claim_of_none_leaves_text_open() ->
     )
     assert not rig.session.counts_only
     assert (await rig.run("submit_answer", statements=[CELL_STATEMENT]))[1] == tl.PASSED
+
+
+# --- #711: order statements -----------------------------------------------------------
+
+
+def test_submit_answer_offers_order_statements() -> None:
+    item = tl.SUBMIT_SCHEMA["properties"]["statements"]["items"]
+    order = item["properties"]["order"]
+    assert order["required"] == ["read"]
+    assert set(order["properties"]) == {"read", "name"}
+    assert (
+        "order statement (order, project)"
+        in tl.SUBMIT_SCHEMA["properties"]["statements"]["description"]
+    )
+    assert '{"order": {"read": "rN", "name": "<column>"}}' in tl.SUBMIT_DESCRIPTION
+
+
+async def test_after_a_claim_of_none_an_order_statement_passes() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    await rig.run("rows", **ROWS, sort=["due"])
+    status, text = await rig.run(
+        "submit_answer", statements=[{"order": {"read": "r3"}, "project": "project-a"}]
+    )
+    assert (status, text) == ("success", tl.PASSED)
+    assert rig.session.passed is not None
+    assert [s.text for s in rig.session.passed.statements] == [
+        "The earliest due is Mon 2027-01-11."
+    ]

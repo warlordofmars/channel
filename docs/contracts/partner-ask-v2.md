@@ -390,12 +390,16 @@ A source with `tool: "map"` cites only the clock. It holds only `read`,
 `tool` and `now` (4.3).
 
 **Where Channel stays cautious on (b).** Channel may leave `partial` true
-where (b) allows false, never the other way round. For now it applies (b)
-to no statement: a statement's text is the model's, and plain code can't
-tell which column an order word is about, or whether the text also says
-something of the rows not given. So a text statement is partial whenever
-one of its sources has `complete: false`. Channel will apply (b) only to
-a sentence it writes itself from the read, as it writes a count for (a).
+where (b) allows false, never the other way round. It applies (b) only to
+an order statement (#711), whose sentence it writes itself from the read,
+as it writes a count for (a): the first row's value in the first sort
+column, with highest, lowest, latest or earliest. A text statement's words
+are the model's, and plain code can't tell which column an order word is
+about, or whether the text also says something of the rows not given, so a
+text statement is partial whenever one of its sources has
+`complete: false`. Channel also treats two dates on the same day as a tie
+for (b), and refuses an order statement when a later row it was given is
+further along the order than the first.
 
 `error`: instead of an answer.
 `{"v":1,"type":"error","code":"not_supported","retryable":false,"read":[{"read":"r2","station":"station-a","dataset":"table-a","title":"Table A"}]}`
