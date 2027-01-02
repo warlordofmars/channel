@@ -104,8 +104,9 @@ How the text is read:
   Channel checks it rests on a ``rows`` read this question made (the
   ``_cite`` rules a fact meets), then writes the sentence from that read's
   own arguments: its total or the entry's rows, the table's ``row_is``
-  word, and every ``where`` filter (less a ``contains`` that an ``=`` on
-  its column with the same value implies), the ``text`` search and the
+  word, and every ``where`` filter once (less a filter given twice, and a
+  ``contains`` that an ``=`` on its column with the same value implies; a
+  filter on an empty cell last), the ``text`` search and the
   counted key, joined with "and" ("2 reviews have status open.", "225 days have
   kwh more than 20.", 'No reviews have status "closed".'). A text search
   is written as what it checks: 'holds every word of "fix login"'. "At
@@ -192,7 +193,7 @@ How the text is read:
 - **A claim that something is missing fails closed (#707).** A statement
   the model writes that says something is not so, is missing, is left out
   or is all there is (NEGATION_WORDS: not, never, without, missing, empty,
-  unknown, only, just, except, pending, ...; every word ending in "n't",
+  unknown, only, just, except, pending, run out, ...; every word ending in "n't",
   whatever its apostrophe or spaces; "non" and "un" words; "-free"
   compounds) is a claim of none, and so always refused in text: "The data
   doesn't record any findings" citing only the appointment was a wrong
@@ -204,7 +205,7 @@ How the text is read:
   "Missing", and a column name, lend it nothing, since any cell can be
   cited to borrow its words. "left out" beside a value holding
   LEFT_OUT_MARKER is the partner's own word, and the left-out rule asks
-  for it. The older none list is read everywhere, as before. After a try
+  for it; "run out" beside a cited cell of 0 is what that zero says (#716). The older none list is read everywhere, as before. After a try
   refused as a claim of none, the ask session shuts its last try to text
   (``text_statements=False``: every text statement is ``text_after_none``,
   #709), since the refusal pushed a true "holds no price" into a false
@@ -213,7 +214,7 @@ How the text is read:
 - **Only an order statement orders rows (#713).** An order word ("next",
   "latest", "highest", "most", "best", any superlative ending in "est"),
   or a bound every row keeps to ("peaked at", "up to", "as low as", "3 or
-  more", "and lower", "leads"), which is the highest or lowest value said
+  more", "and lower", "leads", "goes back to"), which is the highest or lowest value said
   another way, is ``order_in_text`` in a text statement, whatever it
   cites: code can't tell which column a text's order word is about, and
   two reviews of these lists broke them. An order statement says it
@@ -787,6 +788,11 @@ NEGATION_WORDS = (
     "silent",
     "pending",
     "outstanding",
+    # none left (#716): passes beside a cited cell of 0, which says so
+    "run out",
+    "runs out",
+    "ran out",
+    "running out",
 )
 # Channel owns this list: words that claim something of every row. They need
 # the same support as a claim of none.
@@ -865,6 +871,15 @@ ASCENDING_BOUND_WORDS = (
     "the low was",
     "the low is",
     "lows",
+    # the earliest, said as how far back the rows go (#716)
+    "goes back to",
+    "go back to",
+    "going back to",
+    "went back to",
+    "dates back to",
+    "date back to",
+    "dating back to",
+    "dated back to",
 )
 DESCENDING_WORDS = (
     "latest",
@@ -1626,6 +1641,8 @@ _NEGATION = re.compile(
     re.IGNORECASE,
 )
 _WORD_CHARACTER = re.compile(r"[^\W_]")
+# The forms of "run out", which a cited cell of 0 backs (see NEGATION_WORDS).
+_RUN_OUT = re.compile(r"(?:run|runs|ran|running)\s+out", re.IGNORECASE)
 # "number" and at most three words, right before a "left out" (see NEGATION_WORDS).
 _NUMBER_BEFORE = re.compile(r"(?<![^\W_])number(?:\s+[^\W_]+){0,3}\s+\Z", re.IGNORECASE)
 _NO_EXCEPTION_AFTER = re.compile(
@@ -3554,18 +3571,27 @@ def _count_text(
 
 
 def _said_once(filters: list[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """The filters, less a ``contains`` that an ``=`` on its column with the
-    very same value already implies: it would only say that value twice."""
+    """The filters, each said once: less a filter given twice, and a
+    ``contains`` that an ``=`` on its column with the very same value already
+    implies. A filter on an empty cell ("have nothing in delivered") goes
+    last, where it reads most plainly (#716)."""
     equal = {
         (where.get("field"), where.get("value"))
         for where in filters
         if where.get("op") == "=" and isinstance(where.get("value"), str)
     }
-    return [
-        where
-        for where in filters
-        if not (where.get("op") == "contains" and (where.get("field"), where.get("value")) in equal)
-    ]
+    kept: list[Mapping[str, Any]] = []
+    seen: set[str] = set()
+    for where in filters:
+        key = repr((where.get("field"), where.get("op"), where.get("value")))
+        implied = (
+            where.get("op") == "contains" and (where.get("field"), where.get("value")) in equal
+        )
+        if key in seen or implied:
+            continue
+        seen.add(key)
+        kept.append(where)
+    return sorted(kept, key=lambda where: where.get("value") is None)
 
 
 def _count_sentence(
@@ -4305,6 +4331,11 @@ class _StatementCheck:
         marked = any(
             LEFT_OUT_MARKER in value for cite in self.cites for value in cite.stored_strings()
         )
+        # "run out" is backed by a cited cell of 0 (#716): the zero says it.
+        zero = any(
+            cite.fact.kind == "cell" and cite.problem is None and _num(cite.fact.value) == 0
+            for cite in self.cites
+        )
         return any(
             not any(s <= m.start() and m.end() <= e for s, e in spans)
             and not (
@@ -4312,6 +4343,7 @@ class _StatementCheck:
                 and _LEFT_OUT_SAID.fullmatch(m.group())
                 and _NUMBER_BEFORE.search(text, 0, m.start())
             )
+            and not (zero and _RUN_OUT.fullmatch(m.group()))
             for m in _NEGATION.finditer(text)
         )
 

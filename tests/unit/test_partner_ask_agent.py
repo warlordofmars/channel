@@ -1228,3 +1228,18 @@ def test_the_prompt_says_a_text_statement_may_not_order_rows() -> None:
         "most, coldest, best, up to): send an order statement." in template
     )
     assert "need a read sorted that way, citing its first row" not in template
+
+
+def test_the_prompt_asks_for_each_part_and_no_repeat_of_a_code_written_value() -> None:
+    # #716: the scored set on 8e41508. A text line repeating an order
+    # statement's value made every most-power run partial, and one run
+    # answered half of a two-part question.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "Don't repeat in a text statement a value a count or order statement already gives."
+        in template
+    )
+    assert (
+        "If the question asks more than one thing, answer each, citing a read made for it."
+        in template
+    )

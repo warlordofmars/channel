@@ -210,7 +210,9 @@ If no fact gives a number, leave it out.
 - Say nothing about rows no fact cites: not what they hold, not that they are missing.
 - Name a row the way a person knows it (its title, name or date), never by an id.
 - Answer only what the question asks. Add no count, total or remark it did not ask for: \
-each is checked like the rest, and one that fails refuses the whole answer.
+each is checked like the rest, and one that fails refuses the whole answer. If the question \
+asks more than one thing, answer each, citing a read made for it. Don't repeat in a text \
+statement a value a count or order statement already gives.
 - If what you read can't answer the question, don't call submit_answer.
 - Plain code checks the answer. If it is refused, you get the reasons, and you may read \
 again and submit once more.
