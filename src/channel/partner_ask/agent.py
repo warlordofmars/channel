@@ -199,8 +199,8 @@ one project.
   - cell: a row's ref, a column, and the value copied exactly;
   - clock: now, today or weekday, from a read's clock.
 - Every number, date, time, name and quoted phrase in a text statement must be in one of \
-its facts. Words like next, latest or highest need a read sorted that way, citing its \
-first row.
+its facts. A text statement may not put rows in an order, in any words (next, latest, \
+highest, most, coldest, best, up to): send an order statement.
 - Never work a number out: no difference, sum, conversion or count of the rows you list. \
 If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.

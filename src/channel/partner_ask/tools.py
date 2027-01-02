@@ -87,9 +87,9 @@ SUBMIT_DESCRIPTION = (
     'more try. Give a count, or that there are none, only as a count statement, {"count": '
     '{"read": "rN"}}: code writes its sentence from that read\'s own filters. Give the '
     'highest, lowest, latest or earliest as an order statement, {"order": {"read": "rN", '
-    '"name": "<column>"}}, for a read sorted by that column. A text '
-    "statement may not say that something is not so or is missing, but may quote a cited "
-    "value whole."
+    '"name": "<column>"}}, for a read sorted by that column. A text statement may not put '
+    "rows in an order. A text statement may not say that something is not so or is "
+    "missing, but may quote a cited value whole."
 )
 
 _OPS = ["=", "!=", "<", "<=", ">", ">=", "in", "contains"]

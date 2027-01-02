@@ -1211,3 +1211,13 @@ def test_the_prompt_keeps_answers_to_the_cited_rows_named_as_a_person_knows_them
         ag.ASK_TEMPLATE
     )
     assert "An answer may cite at most 40 facts in all" in ag.ASK_TEMPLATE
+
+
+def test_the_prompt_says_a_text_statement_may_not_order_rows() -> None:
+    # #713: only an order statement puts rows in an order.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "A text statement may not put rows in an order, in any words (next, latest, highest, "
+        "most, coldest, best, up to): send an order statement." in template
+    )
+    assert "need a read sorted that way, citing its first row" not in template

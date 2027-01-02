@@ -210,12 +210,17 @@ How the text is read:
   #709), since the refusal pushed a true "holds no price" into a false
   "holds a price column" in scored round 1 on 193481f: a count statement
   or no answer are the only ways out.
-- **Bounds and ranges are order claims.** A bound every row keeps to, or
-  a word for the highest or lowest ("peaked at", "up to", "as low as", "3
-  or more", "and lower", "leads", any superlative ending in "est") is the
-  highest or lowest value said another way, so it needs the same support:
-  a cited cell in the first row of a read sorted by that column, that way.
-  A range needs both ends, a sorted read each way: a range word ("ranged
+- **Only an order statement orders rows (#713).** An order word ("next",
+  "latest", "highest", "most", "best", any superlative ending in "est"),
+  or a bound every row keeps to ("peaked at", "up to", "as low as", "3 or
+  more", "and lower", "leads"), which is the highest or lowest value said
+  another way, is ``order_in_text`` in a text statement, whatever it
+  cites: code can't tell which column a text's order word is about, and
+  two reviews of these lists broke them. An order statement says it
+  (#711). "next" in a relative time ("next week") and "at least" are no
+  order words.
+- **A range is two order claims.** A range needs both ends, a sorted read
+  each way (``superlative_unsupported``): a range word ("ranged
   from", "between", "varied"), or two numbers, dates or times joined by
   "to", "through", "until" or a dash ("3-6.5", "from Mon 2027-01-11 to Wed
   2027-01-13") when the statement says cells of one column from several
@@ -425,6 +430,7 @@ REASON_CODES = (
     "text_after_none",
     "word_search_none",
     "superlative_unsupported",
+    "order_in_text",
     "summary_unsupported",
     "rows_unnamed",
     "relative_day",
@@ -2006,11 +2012,18 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             'I found no row that says "<the search words>".'
         ),
         "superlative_unsupported": (
-            "puts rows in an order, or says where their values end or range (a word like "
-            "next, latest, highest, most, peak, up to, as low as or between), without citing "
-            "a cell in the first row of a read sorted by that column, in that direction "
-            "(both ways for a range), with every row in order. If the answer needs no order, "
-            "leave that word out."
+            "says where the rows' values range (a word like between, from and to, or "
+            "ranging) without citing a cell in the first row of a read sorted by that column "
+            "each way, with every row in order. Give each end as an order statement, or leave "
+            "the range out."
+        ),
+        "order_in_text": (
+            "puts rows in an order, or says where their values end (a word like next, "
+            "latest, highest, most, coldest, peak, up to or as low as). A text statement may "
+            'not, whatever it cites. Send an order statement, {"order": {"read": "rN", '
+            '"name": "<column>"}}, for a read sorted by the one column the question orders '
+            "by, and code writes the sentence; give that row's other cells in a text "
+            "statement without the order word."
         ),
         "summary_unsupported": (
             "describes the rows as a whole: what they mostly, usually or on average are, a "
@@ -4501,15 +4514,16 @@ class _StatementCheck:
         return keys
 
     def _superlatives(self) -> None:
+        # Only an order statement puts rows in an order (#713): an order or
+        # bound word in text is refused, whatever the text cites.
+        if self.ascending or self.descending or self.either_way:
+            self.add("order_in_text")
         # A range claims both ends, so it needs a sorted read each way.
-        claims = (
-            (False, self.ascending or self.ranged),
-            (True, self.descending or self.ranged),
-            (None, self.either_way),
-        )
-        for descending, claimed in claims:
-            if claimed and not any(_first_of_sort(cite, descending) for cite in self.cites):
-                self.add("superlative_unsupported")
+        if self.ranged and not all(
+            any(_first_of_sort(cite, descending) for cite in self.cites)
+            for descending in (False, True)
+        ):
+            self.add("superlative_unsupported")
         if self.summarized:
             self.add("summary_unsupported")
 

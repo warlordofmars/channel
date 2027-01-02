@@ -663,3 +663,7 @@ async def test_after_a_claim_of_none_an_order_statement_passes() -> None:
     assert [s.text for s in rig.session.passed.statements] == [
         "The earliest due is Mon 2027-01-11."
     ]
+
+
+def test_the_submit_description_says_text_may_not_order_rows() -> None:
+    assert "A text statement may not put rows in an order." in tl.SUBMIT_DESCRIPTION
