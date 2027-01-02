@@ -1211,16 +1211,17 @@ def test_none_trigger_words(text: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
+    ("text", "refused"),
     [
-        "It is due no later than Mon 2027-01-11.",
-        "It has no more than 6.5 points.",
-        "It has no less than 6.5 points.",
-        "It is not anything.",
-        "It is a nonevent.",
+        # Bounds said with "no", and "not": claims of none since #707.
+        ("It is due no later than Mon 2027-01-11.", True),
+        ("It has no more than 6.5 points.", True),
+        ("It has no less than 6.5 points.", True),
+        ("It is not anything.", True),
+        ("It is a nonevent.", False),
     ],
 )
-def test_no_that_is_not_none(text: str) -> None:
+def test_no_that_is_not_none(text: str, refused: bool) -> None:
     read = rows_read("r2", [row(1, due="Mon 2027-01-11", score=6.5, title="No login")])
     result = check(
         stmt(
@@ -1231,7 +1232,7 @@ def test_no_that_is_not_none(text: str) -> None:
         ),
         reads=[read],
     )
-    assert "none_unsupported" not in codes(result)
+    assert ("none_unsupported" in codes(result)) is refused
 
 
 # --- none after a word search ----------------------------------------------------
@@ -2367,7 +2368,13 @@ def test_review_5_count_by_route_refuses_a_total_or_another_projects_count() -> 
         ),
         reads=[read],
     )
-    assert codes(result) == ["project_total_unfiltered", "count_in_text", "count_in_text"]
+    # "not" is a claim of none too (#707).
+    assert codes(result) == [
+        "none_unsupported",
+        "project_total_unfiltered",
+        "count_in_text",
+        "count_in_text",
+    ]
     assert_only_count_in_text(
         check(
             stmt(
@@ -2387,7 +2394,7 @@ def test_review_6_invisible_or_unassigned_characters_are_shape(char: str) -> Non
 @pytest.mark.parametrize(
     "text",
     [
-        "It is a project-a-only item.",
+        "It is a project-a-led item.",
         "It is for project\u2013a.",
     ],
 )
@@ -2535,11 +2542,16 @@ def test_review_11_numbers_and_abbreviations_are_not_hosts(text: str) -> None:
 
 def test_review_12_null_must_earn_an_absent_or_blank_cell() -> None:
     one_row = rows_read("r2", [row(1, status="open", note="")])
+    # "empty" says something is missing, refused since #707 whatever the cell
+    # holds: here only the fact's match is under test.
     for column in ("note", "missing", "data.note"):
         result = check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[one_row])
-        assert codes(result) == ["fact_mismatch"], column
+        assert codes(result) == ["fact_mismatch", "none_unsupported"], column
     present = rows_read("r2", [row(1, status="open", note=None)])
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[present]))
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[present]),
+        "none_unsupported",
+    )
 
 
 @pytest.mark.parametrize(
@@ -2559,7 +2571,11 @@ def test_review_12_null_matches_an_absent_cell_in_a_known_column(
 ) -> None:
     kwargs = {"rows": [row(1, note="")], **read_kwargs}
     read = rows_read("r2", **kwargs)
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[read]))
+    # The null matches; "empty" is a claim of none since #707.
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, column, None)), reads=[read]),
+        "none_unsupported",
+    )
 
 
 def test_review_13_sign_is_part_of_the_value() -> None:
@@ -2877,11 +2893,13 @@ def test_round3_b6_more_none_triggers(text: str) -> None:
     assert "none_unsupported" in codes(check(stmt(text, STATUS1), reads=[R2]))
 
 
-def test_round3_b6_a_bare_isnt_is_not_a_none_claim() -> None:
+def test_round3_b6_a_bare_isnt_is_a_none_claim_since_707() -> None:
+    # Round 3 let a bare "isn't" negate a cell; #707 reads every negation.
     read = rows_read("r2", [row(1, status="closed")])
-    assert_ok(
-        check(stmt("It isn't open; it is closed.", cell("r2", 1, "status", "closed")), reads=[read])
+    result = check(
+        stmt("It isn't open; it is closed.", cell("r2", 1, "status", "closed")), reads=[read]
     )
+    assert_only(result, "none_unsupported")
 
 
 EMPTY_COLUMN_ZERO = rows_read(
@@ -3254,7 +3272,11 @@ def test_round3_c2_listed_text_is_read_with_its_dashes() -> None:
 
 def test_round3_c3_whitespace_only_is_blank() -> None:
     read = rows_read("r2", [row(1, note="   "), row(2, note="x")])
-    assert_ok(check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[read]))
+    # The null matches; "empty" is a claim of none since #707.
+    assert_only(
+        check(stmt("Its note is empty.", cell("r2", 1, "note", None)), reads=[read]),
+        "none_unsupported",
+    )
 
 
 @pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
@@ -4073,12 +4095,12 @@ def _filtered(*where: Any, rows: Any = ZED_ROWS, total_rows: int = 2, **extra: A
         (
             {"field": "owner", "op": "!=", "value": "Ann Vale"},
             "2 days are not Ann Vale's.",
-            "unlisted_name",
+            "unlisted_name none_unsupported",
         ),
         (
             {"field": "kwh", "op": "!=", "value": 20},
             "2 days did not use 20 kWh.",
-            "unlisted_number",
+            "unlisted_number none_unsupported",
         ),
     ],
 )
@@ -4086,8 +4108,10 @@ def test_round4_no_equality_or_inequality_filter_value_is_listed(
     where: dict[str, Any], text: str, code: str
 ) -> None:
     """The narrowed rule: an =, in, contains or != value is never listed, held
-    by a returned row or not. Only a worded numeric threshold may be."""
-    assert_codes(check(stmt(text, total("r2", 2)), reads=[_filtered(where)]), code, "count_in_text")
+    by a returned row or not. Only a worded numeric threshold may be. A "not"
+    is a claim of none too (#707)."""
+    result = check(stmt(text, total("r2", 2)), reads=[_filtered(where)])
+    assert_codes(result, *code.split(), "count_in_text")
 
 
 def test_round4_a_counts_value_is_not_listed_either() -> None:
@@ -5171,11 +5195,6 @@ def test_a_summary_word_passes_only_inside_the_value_or_column_it_names() -> Non
             "Fix login's due date falls on Mon 2027-01-11.",
             REVIEWS,
             (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "due", "Mon 2027-01-11")),
-        ),
-        (
-            "An open status does not mean Fix login is late.",
-            REVIEWS,
-            (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open")),
         ),
         (
             "Fix login is almost due: Mon 2027-01-11.",
@@ -6333,7 +6352,7 @@ LATEST = stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 202
             stmt("The score peaks at 9.", TOP_SCORE), _top(where=[]), id="bound word, empty where"
         ),
         pytest.param(
-            stmt("The score is no more than 9.", TOP_SCORE),
+            stmt("The score is at most 9.", TOP_SCORE),
             _top(),
             id="a bound word holding hint words",
         ),
@@ -6528,22 +6547,6 @@ def _with(**columns: Any) -> RecordedRead:
         ),
         pytest.param(
             stmt(
-                '"Fix login", with score 9, does not have the highest score.', TOP_TITLE, TOP_SCORE
-            ),
-            _top(),
-            id="a negation",
-        ),
-        pytest.param(
-            stmt(
-                '"Fix login", with score 9, doesn\u2019t have the highest score.',
-                TOP_TITLE,
-                TOP_SCORE,
-            ),
-            _top(),
-            id="a contracted negation",
-        ),
-        pytest.param(
-            stmt(
                 "Mon 2027-01-04 is the latest day, with 31.7 kWh.",
                 cell("r2", 1, "day", "Mon 2027-01-04"),
                 cell("r2", 1, "kwh", 31.7),
@@ -6650,3 +6653,190 @@ def test_v2_each_statement_is_judged_on_its_own() -> None:
         frozenset(),
     ]
     assert _partial(result, read) == [False, True]
+
+
+# --- a claim that something is missing (#707)-------------------------------------------
+# Fail closed: a statement the model writes may not say that something is not
+# so, is missing, or is the only one. A text statement can't cite a total
+# (#694), so only a count statement of 0, written by code, says there is none.
+
+VISIT_READ = rows_read(
+    "r2",
+    [
+        row(
+            1,
+            title="Boiler service",
+            when="Tue 2027-01-05T11:00:00-05:00",
+            person="Ann Vale",
+            place="Elm Works",
+        )
+    ],
+    row_is={"one": "appointment", "many": "appointments"},
+)
+VISIT = (
+    cell("r2", 1, "title", "Boiler service"),
+    cell("r2", 1, "when", "Tue 2027-01-05T11:00:00-05:00"),
+    cell("r2", 1, "person", "Ann Vale"),
+    cell("r2", 1, "place", "Elm Works"),
+)
+
+
+def test_the_scored_round_1_wrong_answer_is_refused() -> None:
+    # The wrong answer of scored round 1 on 64d4842, in made-up values: it
+    # says the data records no findings, citing only the appointment.
+    text = (
+        "The data doesn't record any findings from your Boiler service — it only shows the "
+        "appointment itself: a Boiler service on Tue 2027-01-05 at 11:00 with Ann Vale at "
+        "Elm Works."
+    )
+    assert_only(check(stmt(text, *VISIT), reads=[VISIT_READ]), "none_unsupported")
+
+
+def test_the_appointment_alone_still_passes() -> None:
+    text = "Your Boiler service is on Tue 2027-01-05 at 11:00 with Ann Vale at Elm Works."
+    assert_ok(check(stmt(text, *VISIT), reads=[VISIT_READ]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It isn't closed.",
+        "It is not closed.",
+        "It doesn't have an owner.",
+        "It didn't close.",
+        "It hasn't closed.",
+        "It can't close.",
+        "It cannot close.",
+        "It won’t close.",
+        "It is open, not closed.",
+        "Its owner is missing.",
+        "Its owner is absent.",
+        "It has an empty note.",
+        "It has a blank note.",
+        "Its owner is unknown.",
+        "Its owner is unavailable.",
+        "Its owner is unrecorded.",
+        "Its owner is unlisted.",
+        "It lacked an owner.",
+        "It has yet to close.",
+        "It is free of blockers.",
+        "It is nowhere near closed.",
+        "It is a non-urgent review.",
+        "It is only open.",
+        "It is open only.",
+        "Its owner is nil.",
+    ],
+)
+def test_a_statement_that_says_something_is_not_so_or_missing_is_refused(text: str) -> None:
+    assert_only(check(stmt(text, STATUS1), reads=[R2]), "none_unsupported")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It is due no later than Mon 2027-01-11.",
+        "It is due no sooner than Mon 2027-01-11.",
+    ],
+)
+def test_a_bound_said_with_no_is_refused_too(text: str) -> None:
+    fact = cell("r2", 1, "due", "Mon 2027-01-11")
+    result = check(stmt(text, fact), reads=[R2])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("It is not started.", "Not started"),
+        ('Its note says "Missing a button."', "Missing a button."),
+        ("Its note reads: Doesn't load on mobile.", "Doesn't load on mobile"),
+        ("It is marked Only on Fridays.", "Only on Fridays"),
+    ],
+)
+def test_a_negation_inside_a_cited_value_is_part_of_that_value(text: str, value: str) -> None:
+    read = rows_read("r2", [row(1, note=value)])
+    assert_ok(check(stmt(text, cell("r2", 1, "note", value)), reads=[read]))
+
+
+def test_a_negation_inside_a_cited_column_name_is_part_of_that_name() -> None:
+    read = rows_read("r2", [row(1, missing_parts="a button")])
+    fact = cell("r2", 1, "missing_parts", "a button")
+    assert_ok(check(stmt("Its missing parts are a button.", fact), reads=[read]))
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        # A value that is only a negation word hides no claim.
+        ("Its status is missing.", "Missing"),
+        ("Its status is Missing, and its owner is missing.", "Missing"),
+        ("It is not.", "Not"),
+        # Outside the value's own words, the word is read.
+        ("It is not started and not assigned.", "Not started"),
+        ("It is Not started; its owner is unknown.", "Not started"),
+        # A negation in an uncited cell of the row is still read.
+        ("It is not started.", "Started"),
+    ],
+)
+def test_a_negation_outside_a_cited_value_with_another_word_is_read(text: str, value: str) -> None:
+    read = rows_read("r2", [row(1, note=value)])
+    assert_only(check(stmt(text, cell("r2", 1, "note", value)), reads=[read]), "none_unsupported")
+
+
+def test_a_made_up_cell_hides_no_negation() -> None:
+    # A cited cell the read does not bear out names nothing.
+    fact = cell("r2", 1, "note", "Not started")
+    result = check(stmt("It is not started.", fact), reads=[R2])
+    assert result.ok is False
+    assert "none_unsupported" in codes(result)
+
+
+def test_the_old_none_words_are_read_even_inside_a_cited_value() -> None:
+    # "no" was read inside values before #707, and still is.
+    read = rows_read("r2", [row(1, note="No show")])
+    result = check(stmt("It was a No show.", cell("r2", 1, "note", "No show")), reads=[read])
+    assert_only(result, "none_unsupported")
+
+
+def test_a_count_statement_of_0_still_says_there_is_none() -> None:
+    read = rows_read("r2", [], args=_count_args(NOT_CLOSED), total=0)
+    result = check(
+        cstmt(),
+        stmt('"Fix login" is open.', cell("r3", 1, "title", "Fix login")),
+        reads=[read, rows_read("r3")],
+    )
+    assert_ok(result)
+    assert _written(result) == ['No reviews lack status "closed".', '"Fix login" is open.']
+
+
+def test_the_refusal_points_at_the_count_statement_and_holds_no_data() -> None:
+    read = rows_read("r2", [row(1, note="Secret plan")])
+    result = check(
+        stmt("Its Secret plan is not done.", cell("r2", 1, "note", "Secret plan")), reads=[read]
+    )
+    message = result.reasons[0].message
+    assert result.reasons[0].code == "none_unsupported"
+    assert "count statement" in message
+    assert "not so" in message and "missing" in message
+    assert "Secret" not in message and "note" not in message
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"Fix login", with score 9, does not have the highest score.',
+        '"Fix login", with score 9, doesn\u2019t have the highest score.',
+    ],
+)
+def test_a_negated_order_word_is_refused_not_just_partial(text: str) -> None:
+    # #706 kept these partial; #707 refuses them.
+    assert_only(check(stmt(text, TOP_TITLE, TOP_SCORE), reads=[_top()]), "none_unsupported")
+
+
+def test_advice_phrased_with_a_negation_is_refused() -> None:
+    # The first claim lists let this pass; #707 reads its "not".
+    facts = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "status", "open"))
+    text = "An open status does not mean Fix login is late."
+    result = check(stmt(text, *facts, project="project-a"), reads=[R2])
+    assert_only(result, "none_unsupported")

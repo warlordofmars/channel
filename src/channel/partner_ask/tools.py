@@ -85,7 +85,8 @@ SUBMIT_DESCRIPTION = (
     "is never shown. Plain code checks every statement against this question's reads "
     "before anything is shown. If the answer is refused, you get the reasons and one "
     'more try. Give a count, or that there are none, only as a count statement, {"count": '
-    '{"read": "rN"}}: code writes its sentence from that read\'s own filters.'
+    '{"read": "rN"}}: code writes its sentence from that read\'s own filters. A text '
+    "statement may not say that something is not so or is missing."
 )
 
 _OPS = ["=", "!=", "<", "<=", ">", ">=", "in", "contains"]

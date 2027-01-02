@@ -1168,6 +1168,19 @@ def test_the_prompt_says_a_count_is_a_count_statement() -> None:
     assert "total: the read's total" not in ag.ASK_TEMPLATE
 
 
+def test_the_prompt_says_a_text_statement_may_not_say_something_is_missing() -> None:
+    # #707: a claim of none in a model's text is refused, so the prompt says so.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "Nor may a text statement say that something is not so, is missing or is the only "
+        "one: no words like no, not, never, nothing, without, missing, unknown or only, and "
+        "none ending in n't." in template
+    )
+    assert "To answer no, send the count statement of 0, or say what the cited cells do hold." in (
+        template
+    )
+
+
 def test_the_prompt_keeps_answers_to_the_cited_rows_named_as_a_person_knows_them() -> None:
     # Diagnostic round 2 on c9df87c: "the other two items ...", "Order o4", a cut-off list.
     assert (

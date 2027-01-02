@@ -181,7 +181,10 @@ off, and counts as refused.
 {{"count": {{"read": "rN"}}}}, with "key" for one entry of a count_by read. Code writes its \
 sentence from that read's own filters, so filter the read to exactly what the question \
 asks; to say there are none, filter it to exactly what is missing. A text statement may \
-not give a count, in digits or in words.
+not give a count, in digits or in words. Nor may a text statement say that something is not \
+so, is missing or is the only one: no words like no, not, never, nothing, without, missing, \
+unknown or only, and none ending in n't. To answer no, send the count statement of 0, or say \
+what the cited cells do hold.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
 - List the facts each text statement rests on, 1 to 16. Each fact names a read and a kind:

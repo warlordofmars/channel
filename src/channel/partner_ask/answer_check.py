@@ -165,6 +165,18 @@ How the text is read:
   review is closed", from a read filtered on status = closed whose total
   is 0. Since #694 a text statement can't cite that total, so these words
   are always refused in text: a count statement on that read says it.
+- **A claim that something is missing fails closed (#707).** A statement
+  the model writes that says something is not so, is missing or is the
+  only one (NEGATION_WORDS: not, "n't", never, without, missing, absent,
+  empty, unknown, only, "yet to", ...; every word ending in "n't") is a
+  claim of none, and so always refused in text: "The data doesn't record
+  any findings" citing only the appointment was a wrong answer accepted in
+  scored round 1 on 64d4842, since the older none list had no "doesn't".
+  Only a count statement of 0, whose sentence code writes, says there is
+  none. Such a word written inside a cited value or a cited cell's column
+  name that holds another word is part of it ("Not started", a column
+  missing_parts); a value that is only such a word ("Missing") hides
+  nothing. The older none list is read everywhere, as before.
 - **Bounds and ranges are order claims.** A bound every row keeps to, or
   a word for the highest or lowest ("peaked at", "up to", "as low as", "3
   or more", "and lower", "leads", any superlative ending in "est") is the
@@ -267,8 +279,9 @@ Known gaps, left to CH-6's test set:
 - a project named by a word in no list, and a person's name in lower case;
 - a name that starts a sentence, or follows "a.m." or another abbreviation
   not in Channel's list;
-- negation by paraphrase: a bare "isn't" or "aren't" negates a cell, and is
-  not read as a claim of none;
+- absence said by a word in no list ("vacant", "pending", "awaiting",
+  "has still to"), or by a value's own negation reused in another sense
+  ("Not urgent" cited, then "the repair is not urgent");
 - "none" scoped by another filter than the one the statement names;
 - order words too common to scan: first, last, top;
 - "may" and "march" with no number beside them, and lower-case roman
@@ -305,6 +318,11 @@ Known right answers refused, by design:
   out;
 - "none of the other orders" and "none of the closed orders": only one
   word may stand between "none of" and the rows it names;
+- any negation in text, even one the cited cells bear out (#707): "It
+  isn't open; it is closed", "Its note is empty" citing a null note, "the
+  number has been left out and cannot be shown", "It is due no later than
+  Mon 2027-01-11". Say what the cells hold ("It is closed"), or send a
+  count statement of 0;
 - "the other review, Update docs" and "the rest score 3" refer to a cited
   row, and are refused as claims about the rows not cited; "2 reviews are
   open overall" is refused for "overall"; "Only 2 reviews are open" for
@@ -572,8 +590,9 @@ SCALE_WORDS = (
 )
 SCALE_SUFFIXES = ("k", "m", "bn")
 
-# Channel owns this list: words that claim there is none. A bare "isn't" or
-# "aren't" is not here: it negates a cell ("it isn't open").
+# Channel owns this list: words that claim there is none. They are read
+# anywhere in a statement, inside a cited value too. NEGATION_WORDS below
+# reads more ("it isn't open").
 NONE_TRIGGERS = (
     "no",
     "none",
@@ -604,6 +623,46 @@ NONE_TRIGGERS = (
 # "no longer" is not here: it claims a change over time, which one read
 # can't support, so it is read as a claim of none.
 NONE_EXCEPTIONS = ("no later than", "no more than", "no less than")
+# Channel owns this list: words that say something is not so, is missing or is
+# the only one (#707). A statement the model writes holding one is a claim of
+# none, which fails closed: a text statement can't cite a total (#694), so
+# only a count statement of 0, written by code, says there is none. Every
+# word ending in "n't" is read too. Unlike NONE_TRIGGERS, none is read where
+# the statement writes a cited value, or a cited cell's column name, that
+# holds another word ("Not started"), nor has NONE_EXCEPTIONS.
+NEGATION_WORDS = (
+    "no",
+    "not",
+    "non",
+    "none",
+    "nothing",
+    "nobody",
+    "no one",
+    "nowhere",
+    "never",
+    "neither",
+    "nor",
+    "nil",
+    "zero",
+    "cannot",
+    "without",
+    "lack",
+    "lacks",
+    "lacked",
+    "lacking",
+    "missing",
+    "absent",
+    "absence",
+    "empty",
+    "blank",
+    "unknown",
+    "unavailable",
+    "unrecorded",
+    "unlisted",
+    "yet to",
+    "free of",
+    "only",
+)
 # Channel owns this list: words that claim something of every row. They need
 # the same support as a claim of none.
 UNIVERSAL_WORDS = ("all", "every", "each", "both", "neither", "none of", "any of")
@@ -1424,6 +1483,15 @@ _PROJECT_SEPARATORS = re.compile(r"[\s\-_.]+")
 _SEPARATOR = "\x00"  # between listed values read as one text
 
 _NONE = _any_of(NONE_TRIGGERS)
+_NEGATION = re.compile(
+    _WORD_BEFORE
+    + "(?:"
+    + "|".join(_phrase(p) for p in sorted(NEGATION_WORDS, key=len, reverse=True))
+    + r"|[^\W_]+n['’]t)"
+    + _WORD_AFTER,
+    re.IGNORECASE,
+)
+_WORD_CHARACTER = re.compile(r"[^\W_]")
 _NO_EXCEPTION_AFTER = re.compile(
     r"\s+(?:"
     + "|".join(_phrase(p.split(maxsplit=1)[1]) for p in NONE_EXCEPTIONS)
@@ -1771,9 +1839,12 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "right before the number."
         ),
         "none_unsupported": (
-            "says there is none, or says something of all, every, each or both rows, without "
-            "citing a total of 0 from a read that filtered by a column and compared every "
-            'row. Say "no row is so", citing that total.'
+            "says that something is not so, is missing or is the only one (a word like no, "
+            "not, never, nothing, without, missing, unknown, only or one ending in n't), or "
+            "says something of all, every, each or both rows, or of rows it does not cite. A "
+            "text statement may not. To say there are none, send a count statement for a read "
+            "filtered to exactly what is missing, and code writes the sentence. Otherwise say "
+            "only what the cited cells hold."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
@@ -3243,8 +3314,8 @@ class _StatementCheck:
         # one fixed wording (_form_limit).
         self.form_limit = self._form_limit() if context.cutoffs else None
         # A claim of none: its words (the word-search form's own "no" aside),
-        # a universal word, or any cited total or count of 0.
-        triggered = self.form_words is None and self._none_triggered()
+        # a negation (#707), a universal word, or any cited total or count of 0.
+        triggered = self.form_words is None and (self._none_triggered() or self._negation_claimed())
         self.none_claimed = triggered or self.universal or self.other_rows or len(zero_facts) > 0
         self.time_matches = list(_RELATIVE_TIME.finditer(text))
         # Each weekday written right beside a full date, by where it starts:
@@ -3715,10 +3786,9 @@ class _StatementCheck:
             return True
         return token.kind == "number" and word in HYPHEN_UNITS
 
-    def _name_spans(self) -> list[tuple[int, int]]:
-        """Where the text writes a cited value, a cited cell's column name (as
-        written, or with "_", "-", "." and camel case as spaces), or a phrase
-        of CLAIM_WORD_EXCEPTIONS."""
+    def _cited_names(self) -> set[str]:
+        """Each cited value's text, and each cited cell's column name (as
+        written, and with "_", "-", "." and camel case as spaces)."""
         names: set[str] = set()
         for cite in self.cites:
             # Only a cell the read bears out: a made-up column cited as null
@@ -3735,13 +3805,39 @@ class _StatementCheck:
             if column:
                 names.add(column)
                 names.add(re.sub(r"[_.\-]+", " ", _camel_parts(column)))
+        return names
+
+    def _name_spans(self) -> list[tuple[int, int]]:
+        """Where the text writes a cited value, a cited cell's column name, or a
+        phrase of CLAIM_WORD_EXCEPTIONS."""
         spans = [m.span() for m in _CLAIM_WORD_EXCEPTIONS.finditer(self.text)]
-        for name in names:
-            written = _dashes(_nfkc(name)).strip()
-            pattern = r"\s+".join(re.escape(word) for word in written.split())
-            if pattern:
-                spans.extend(m.span() for m in re.finditer(pattern, self.text, re.IGNORECASE))
+        for name in self._cited_names():
+            spans.extend(self._written_spans(name))
         return spans
+
+    def _written_spans(self, name: str) -> list[tuple[int, int]]:
+        """Every place the text writes ``name``, case aside and with any run of
+        spaces between its words."""
+        written = _dashes(_nfkc(name)).strip()
+        pattern = r"\s+".join(re.escape(word) for word in written.split())
+        if not pattern:
+            return []
+        return [m.span() for m in re.finditer(pattern, self.text, re.IGNORECASE)]
+
+    def _negation_claimed(self) -> bool:
+        """A word of NEGATION_WORDS, or one ending in "n't", outside every place
+        the text writes a cited name that holds another word (#707): a value
+        that is only "Missing" or "Not" hides no claim."""
+        spans = [
+            span
+            for name in self._cited_names()
+            if _WORD_CHARACTER.search(_NEGATION.sub("", _dashes(_nfkc(name))))
+            for span in self._written_spans(name)
+        ]
+        return any(
+            not any(s <= m.start() and m.end() <= e for s, e in spans)
+            for m in _NEGATION.finditer(self.text)
+        )
 
     def _named(self, start: int, end: int) -> bool:
         return any(s <= start and end <= e for s, e in self.name_spans)
