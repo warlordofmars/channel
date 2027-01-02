@@ -7,6 +7,68 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## v0.4.0 — 2027-01-02
+
+The partner-ask answer check now writes counts and orders itself, and
+fails closed on any claim that something is missing. A statement the
+model writes may only say what the cells it cites hold. On the
+24-question local test set, the scored set on this code passed with one
+declared exception, with no wrong answer in 120 scored runs.
+
+### Added
+
+- **Code writes every count.** A count, or a claim that there are
+  none, is a count statement, `{"count": {"read": "rN"}}`.
+  - Code writes its sentence from the read's own filters: "225 days
+    have kwh more than 20.", 'No orders lack status "delivered".'
+  - A text statement may no longer give a count, in digits or in
+    words.
+  - It also tolerates a missing project and empty text or facts, and
+    doesn't repeat a filter another one implies (#698, #704).
+- **Code writes every order.** The highest, lowest, latest or earliest
+  is an order statement, `{"order": {"read": "rN", "name": "<column>"}}`.
+  - Code writes it from a sorted read's first row: "Tue 2026-12-22 has
+    the highest kwh, 31.7." The read's filters lead, and a known tie is
+    said.
+  - Rows given out of order, or of another kind, a wrong weekday, or a
+    value that is no real number, date or time are refused.
+  - The contract's §7 (b) marks it exact, not partial, only with no
+    filter and a second row that differs (#711, #712).
+
+### Changed
+
+- **Partner ask contract v2.**
+  - An exact count isn't partial (§7 (a)).
+  - `!=` is the exact opposite of `=`, so it matches a row with nothing
+    in the column (§4.2). A zero under it is written with "lack".
+  - Every message's `v` stays 1 (#705, #706).
+- **Only an order statement puts rows in an order.** An order or bound
+  word in text ("next", "coldest", "the most", "peaked at", "up to") is
+  refused, whatever it cites. The prompt asks for the row's other cells
+  in a text line, and an unlimited read (#713, #714).
+- **After a refused claim of none, the last try may send only
+  code-written statements.**
+  - A true "holds no price" was once refused, and the retry dropped the
+    "no" to claim a price column that doesn't exist.
+  - The claim counts even where the capped reasons or a shape refusal
+    hid it (#709, #710).
+
+### Fixed
+
+- **A claim that something is missing fails closed.**
+  - "The data doesn't record any findings", citing only the
+    appointment, was accepted and wrong.
+  - Now any negation in a statement the model writes is a claim of none
+    and is refused: not, "n't" in any spelling, never, without,
+    missing, unknown, only, just, except, pending, "non" and "un"
+    words, and the like.
+  - The one exemption is a cited value quoted whole (#707, #708).
+- **False refusals from the test rounds.**
+  - Abbreviations in values, a name's case, hyphened numbers, the
+    `!=` guidance and long lists (#702).
+  - Pairing values from several rows with the row that names them
+    (#700).
+
 ## v0.3.1 — 2027-01-01
 
 Closes a gap in the partner-ask answer check. It accepted claims about
