@@ -184,7 +184,10 @@ asks; to say there are none, filter it to exactly what is missing. For the highe
 latest or earliest, send an order statement instead of text: \
 {{"order": {{"read": "rN", "name": "<column>"}}}}, for a read sorted by the one column the \
 question orders by, with name the column that names the row (its title, name or date). Code \
-writes its sentence from the read's first row. A text statement may \
+writes its sentence from the read's first row. Give that row's other cells the question asks \
+for, such as a time or a place, in a text statement without the order word. Leave limit \
+unset on a read for an order statement, so every matching row is compared and given. A text \
+statement may \
 not give a count, in digits or in words. Nor may a text statement say, in any words, that \
 something is not so, is missing, is left out or is all there is (no, not, never, nothing, \
 without, missing, unknown, only, just, except, pending, or a word ending in n't). To answer \
@@ -199,8 +202,8 @@ one project.
   - cell: a row's ref, a column, and the value copied exactly;
   - clock: now, today or weekday, from a read's clock.
 - Every number, date, time, name and quoted phrase in a text statement must be in one of \
-its facts. Words like next, latest or highest need a read sorted that way, citing its \
-first row.
+its facts. A text statement may not put rows in an order, in any words (next, latest, \
+highest, most, coldest, best, up to): send an order statement.
 - Never work a number out: no difference, sum, conversion or count of the rows you list. \
 If no fact gives a number, leave it out.
 - Answer with what you read. Never offer to look further.

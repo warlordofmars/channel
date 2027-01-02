@@ -1198,6 +1198,13 @@ def test_the_prompt_offers_the_order_statement() -> None:
         "column the question orders by, with name the column that names the row (its title, "
         "name or date). Code writes its sentence from the read's first row." in template
     )
+    # #713: with order words gone from text, the row's other cells need their
+    # own text statement, and a limited read leaves a filtered order partial.
+    assert (
+        "Give that row's other cells the question asks for, such as a time or a place, in a "
+        "text statement without the order word. Leave limit unset on a read for an order "
+        "statement, so every matching row is compared and given." in template
+    )
     assert "A cited value that holds such words may be quoted whole, in quote marks." in template
 
 
@@ -1211,3 +1218,13 @@ def test_the_prompt_keeps_answers_to_the_cited_rows_named_as_a_person_knows_them
         ag.ASK_TEMPLATE
     )
     assert "An answer may cite at most 40 facts in all" in ag.ASK_TEMPLATE
+
+
+def test_the_prompt_says_a_text_statement_may_not_order_rows() -> None:
+    # #713: only an order statement puts rows in an order.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "A text statement may not put rows in an order, in any words (next, latest, highest, "
+        "most, coldest, best, up to): send an order statement." in template
+    )
+    assert "need a read sorted that way, citing its first row" not in template

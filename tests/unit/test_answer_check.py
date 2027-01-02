@@ -182,6 +182,16 @@ def assert_only(result: CheckResult, code: str) -> None:
     assert result.statements == ()
 
 
+def assert_never_exact(result: CheckResult, *reads: RecordedRead) -> None:
+    """Accepted and partial, or refused: never accepted with partial false.
+    Since #713 a text statement with an order word is refused outright."""
+    if result.ok:
+        assert result.statements[0].exact_reads == frozenset()
+        assert _partial(result, *reads) == [True]
+    else:
+        assert {"order_in_text", "none_unsupported"} & set(codes(result))
+
+
 R1 = map_read()
 R2 = rows_read()
 
@@ -254,7 +264,7 @@ def test_design_comment_example_passes() -> None:
                     "facts": [{"read": "r2", "kind": "total", "value": 2}],
                 },
                 {
-                    "text": "The next one is due Mon 2027-01-11.",
+                    "text": "It is due Mon 2027-01-11.",
                     "project": "project-a",
                     "facts": [cell("r3", 7, "due", "Mon 2027-01-11")],
                 },
@@ -280,7 +290,7 @@ def test_reason_message_names_positions_only() -> None:
 
 def test_every_reason_code_has_its_own_sentence() -> None:
     sentences = {Reason(code, None, None).message for code in ac.REASON_CODES}
-    assert len(sentences) == len(ac.REASON_CODES) == 35
+    assert len(sentences) == len(ac.REASON_CODES) == 36
 
 
 # --- shape -----------------------------------------------------------------------
@@ -1308,8 +1318,10 @@ def _sorted(sort: Any, **extra: Any) -> RecordedRead:
     ],
 )
 def test_supported_superlative_passes(text: str, sort: list[str]) -> None:
+    # #713: an order word in text is refused even on a sorted read's first
+    # row; an order statement says it.
     result = check(stmt(text, cell("r2", 1, "due", "Mon 2027-01-11")), reads=[_sorted(sort)])
-    assert_ok(result)
+    assert_only(result, "order_in_text")
 
 
 @pytest.mark.parametrize(
@@ -1332,12 +1344,12 @@ def test_unsupported_superlative_is_refused(
     text: str, read: RecordedRead, row_n: int, value: str
 ) -> None:
     result = check(stmt(text, cell("r2", row_n, "due", value)), reads=[read])
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 def test_superlative_needs_a_cell_fact() -> None:
     result = check(stmt("The latest two reviews are open.", total("r2", 2)), reads=[R2])
-    assert codes(result) == ["superlative_unsupported", "count_in_text"]
+    assert codes(result) == ["order_in_text", "count_in_text"]
 
 
 def test_superlative_on_a_read_without_rows() -> None:
@@ -1346,7 +1358,7 @@ def test_superlative_on_a_read_without_rows() -> None:
         stmt("The next is due Mon 2027-01-11.", cell("r2", 1, "due", "Mon 2027-01-11")),
         reads=[read],
     )
-    assert codes(result) == ["fact_mismatch", "superlative_unsupported"]
+    assert codes(result) == ["fact_mismatch", "order_in_text"]
 
 
 def test_both_directions_need_their_own_support() -> None:
@@ -1358,12 +1370,13 @@ def test_both_directions_need_their_own_support() -> None:
     )
     text = "The earliest is due Mon 2027-01-11 and the latest Tue 2027-01-12."
     facts = (cell("r2", 1, "due", "Mon 2027-01-11"), cell("r3", 2, "due", "Tue 2027-01-12"))
-    assert_ok(check(stmt(text, *facts), reads=[asc, desc]))
+    # #713: order words in text are refused whatever supports them.
+    assert_only(check(stmt(text, *facts), reads=[asc, desc]), "order_in_text")
     result = check(
         stmt("The earliest is due Mon 2027-01-11, and the latest is too.", facts[0]),
         reads=[asc],
     )
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 # --- today / tomorrow / yesterday ------------------------------------------------
@@ -1718,7 +1731,7 @@ FILTERED_A = {
         (
             {**FILTERED_A, "sort": ["due"]},
             [cell("r2", 1, "due", "Mon 2027-01-11")],
-            "The next is due Mon 2027-01-11.",
+            "It is due Mon 2027-01-11.",
         ),
         (
             {"station": "station-a", "id": "table-a", "count_by": "project"},
@@ -2250,7 +2263,7 @@ def test_review_2_empty_quote_is_unlisted(quote: str) -> None:
     ("text", "code"),
     [
         ('Its note says "no blockers".', "none_unsupported"),
-        ('Its note says "the latest build".', "superlative_unsupported"),
+        ('Its note says "the latest build".', "order_in_text"),
         ('Its note says "due today".', "relative_day"),
         ('Its note says "all done".', "none_unsupported incomplete_read"),
         ('Its note says "shall I look".', "offer"),
@@ -2672,7 +2685,9 @@ def test_round3_plain_true_statements_pass() -> None:
     # #694: every other rule passes; the total in text draws count_in_text.
     assert_only_count_in_text(check(stmt("2 reviews are open.", total("r2", 2)), reads=[R2]))
     sorted_due = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": ["due"]})
-    assert_ok(check(stmt("The next review is due Mon 2027-01-11.", DUE1), reads=[sorted_due]))
+    # #713: "next" in text is refused; an order statement says it.
+    result = check(stmt("The next review is due Mon 2027-01-11.", DUE1), reads=[sorted_due])
+    assert_only(result, "order_in_text")
     assert_ok(check(stmt("Fix login is due Mon 2027-01-11.", TITLE1, DUE1), reads=[R2]))
 
 
@@ -2762,7 +2777,7 @@ def test_round3_a2_non_ascii_words_are_names(text: str, fact: dict[str, Any]) ->
         (
             "It has the \uff48\uff49\uff47\uff48\uff45\uff53\uff54 score.",
             DUE1,
-            "superlative_unsupported",
+            "order_in_text",
         ),
     ],
 )
@@ -2960,7 +2975,7 @@ def test_round3_b7_a_zero_count_is_a_none_claim() -> None:
 )
 def test_round3_b8_more_order_words(word: str) -> None:
     result = check(stmt(f"It has the {word} score.", cell("r2", 1, "score", 6.5)), reads=[R2])
-    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" in codes(result)
 
 
 @pytest.mark.parametrize(
@@ -2971,20 +2986,20 @@ def test_round3_b8_more_order_words(word: str) -> None:
     ],
 )
 def test_round3_b8_comparisons_with_any_or_all_are_order_words(text: str) -> None:
-    assert "superlative_unsupported" in codes(
-        check(stmt(text, cell("r2", 1, "score", 6.5)), reads=[R2])
-    )
+    assert "order_in_text" in codes(check(stmt(text, cell("r2", 1, "score", 6.5)), reads=[R2]))
 
 
 @pytest.mark.parametrize("sort", [["score"], ["-score"]])
 def test_round3_b8_undirected_words_take_either_sort(sort: list[str]) -> None:
     read = rows_read("r2", args={"station": "station-a", "id": "table-a", "sort": sort})
-    assert_ok(check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[read]))
+    # #713: refused in text either way; an order statement says it.
+    result = check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[read])
+    assert_only(result, "order_in_text")
     unordered = rows_read(
         "r2", args={"station": "station-a", "id": "table-a", "sort": sort}, not_ordered=1
     )
     result = check(stmt("It has the best score.", cell("r2", 1, "score", 6.5)), reads=[unordered])
-    assert codes(result) == ["superlative_unsupported"]
+    assert codes(result) == ["order_in_text"]
 
 
 @pytest.mark.parametrize(
@@ -3783,7 +3798,8 @@ def _kwh_read(rows: Any = (KWH_DAY,), **extra: Any) -> RecordedRead:
 
 
 def test_live3_a_unit_that_is_the_cited_reads_column_passes() -> None:
-    text = "Sun 2026-12-20 used the most electricity at 31.7 kWh."
+    # No order word since #713, which refuses "the most" in text.
+    text = "Sun 2026-12-20 used 31.7 kWh of electricity."
     assert_ok(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]))
     # a total from the read lists its columns too
     read = _kwh_read(args=_rows_args(), total=12)
@@ -3819,7 +3835,10 @@ def test_live3_a_dotted_column_lists_each_part() -> None:
 
 def test_live3_an_unrelated_capitalised_name_still_fails() -> None:
     text = "The most electricity, 31.7 kWh, was used by Zorblax."
-    assert_only(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()]), "unlisted_name")
+    assert codes(check(stmt(text, *KWH_FACTS), reads=[_kwh_read()])) == [
+        "unlisted_name",
+        "order_in_text",
+    ]
 
 
 def test_live3_a_column_of_a_read_the_statement_does_not_cite_is_not_listed() -> None:
@@ -4435,8 +4454,10 @@ def test_local4_an_order_word_over_one_unsorted_row_is_refused_and_may_be_left_o
     read = rows_read("r2", [row(1, room="Back room", reading=58.9)], row_is=ROOMS, args=by_name)
     facts = (cell("r2", 1, "room", "Back room"), cell("r2", 1, "reading", 58.9))
     result = check(stmt("The Back room has the highest reading, 58.9.", *facts), reads=[read])
-    assert_only(result, "superlative_unsupported")
-    assert result.reasons[0].message.endswith("If the answer needs no order, leave that word out.")
+    assert_only(result, "order_in_text")
+    assert result.reasons[0].message.endswith(
+        "give that row's other cells in a text statement without the order word."
+    )
     assert_ok(check(stmt("The Back room has a reading of 58.9.", *facts), reads=[read]))
 
 
@@ -4938,16 +4959,18 @@ def test_a_range_with_both_ends_from_sorted_reads_passes() -> None:
 def test_a_bound_on_every_row_needs_a_sorted_read(text: str) -> None:
     result = check(stmt(text, *LOW_AND_HIGH, project="project-a"), reads=[SPREAD_READ])
     assert result.ok is False
-    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" in codes(result)
 
 
 def test_a_peak_from_the_first_row_of_a_sorted_read_passes() -> None:
     read = _score_sorted("r2", descending=True)
-    assert_ok(
+    # #713: refused in text even from the sorted first row.
+    assert_only(
         check(
             stmt("Scores peaked at 9.", cell("r2", 3, "score", 9), project="project-a"),
             reads=[read],
-        )
+        ),
+        "order_in_text",
     )
 
 
@@ -6410,9 +6433,7 @@ LATEST = stmt("The latest is due Tue 2027-01-12.", cell("r2", 2, "due", "Tue 202
 def test_v2_text_stays_partial_even_on_a_true_maximum(
     statement: dict[str, Any], read: RecordedRead
 ) -> None:
-    result = check(statement, reads=[read])
-    assert result.statements[0].exact_reads == frozenset()
-    assert _partial(result, read) == [True]
+    assert_never_exact(check(statement, reads=[read]), read)
 
 
 def _tied(value: Any, second: Any) -> tuple[dict[str, Any], RecordedRead]:
@@ -6608,9 +6629,7 @@ def _with(**columns: Any) -> RecordedRead:
 def test_v2_anything_short_of_a_true_maximum_stays_partial(
     statement: dict[str, Any], read: RecordedRead
 ) -> None:
-    result = check(statement, reads=[read])
-    assert result.statements[0].exact_reads == frozenset()
-    assert _partial(result, read) == [True]
+    assert_never_exact(check(statement, reads=[read]), read)
 
 
 def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
@@ -6625,8 +6644,7 @@ def test_v2_a_read_sorted_the_other_way_from_every_word_stays_partial() -> None:
         cell("r2", 2, "score", 7),
     )
     result = check(stmt(text, *facts), reads=[down, up])
-    assert result.statements[0].exact_reads == frozenset()
-    assert _partial(result, down, up) == [True]
+    assert_never_exact(result, down, up)
 
 
 def test_v2_an_order_word_of_one_kind_exempts_no_read_of_the_other() -> None:
@@ -6641,8 +6659,7 @@ def test_v2_an_order_word_of_one_kind_exempts_no_read_of_the_other() -> None:
         cell("r2", 1, "rating", 5),
     )
     result = check(stmt(text, *facts), reads=[dates, ratings])
-    assert result.statements[0].exact_reads == frozenset()
-    assert _partial(result, dates, ratings) == [True]
+    assert_never_exact(result, dates, ratings)
 
 
 def test_v2_each_statement_is_judged_on_its_own() -> None:
@@ -6857,8 +6874,9 @@ def test_the_refusal_points_at_the_count_statement_and_holds_no_data() -> None:
     ],
 )
 def test_a_negated_order_word_is_refused_not_just_partial(text: str) -> None:
-    # #706 kept these partial; #707 refuses them.
-    assert_only(check(stmt(text, TOP_TITLE, TOP_SCORE), reads=[_top()]), "none_unsupported")
+    # #706 kept these partial; #707 refuses them, and #713 their order word.
+    result = check(stmt(text, TOP_TITLE, TOP_SCORE), reads=[_top()])
+    assert codes(result) == ["none_unsupported", "order_in_text"]
 
 
 def test_advice_phrased_with_a_negation_is_refused() -> None:
@@ -7454,3 +7472,116 @@ def test_a_row_given_twice_is_no_tie_and_no_rival() -> None:
     assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
     # With no other row given, a tie can't be ruled out.
     assert result.statements[0].exact_reads == frozenset()
+
+
+# --- order words only through an order statement (#713) ------------------------------------
+# Since #711 code writes the highest, lowest, latest or earliest; an order or
+# bound word in text is refused, whatever the text cites.
+
+
+@pytest.mark.parametrize(
+    ("text", "facts", "read"),
+    [
+        ("Fix login has the highest score, 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Scores peaked at 9.", (TOP_SCORE,), "top"),
+        ("Fix login scored the most, 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Fix login is the best-rated review, at 9.", (TOP_TITLE, TOP_SCORE), "top"),
+        ("Scores go up to 9.", (TOP_SCORE,), "top"),
+        ("Mon 2027-01-04 used the most power, 31.7 kWh.", MOST_POWER["facts"], "power"),
+        (
+            "The next review is due Mon 2027-01-11.",
+            (cell("r2", 1, "due", "Mon 2027-01-11"),),
+            "due",
+        ),
+        ("The latest is due Mon 2027-01-11.", (cell("r2", 1, "due", "Mon 2027-01-11"),), "-due"),
+    ],
+)
+def test_an_order_word_in_text_is_refused_even_on_a_sorted_first_row(
+    text: str, facts: Any, read: str
+) -> None:
+    reads = {
+        "top": _top(),
+        "power": _top(("-kwh",), rows=POWER, row_is=DAYS),
+        "due": _top(("due",)),
+        "-due": _top(("-due",)),
+    }
+    result = check(stmt(text, *facts), reads=[reads[read]])
+    assert result.ok is False
+    assert "order_in_text" in codes(result)
+    assert "superlative_unsupported" not in codes(result)
+
+
+def test_an_order_word_in_text_with_no_sorted_read_is_refused_the_same_way() -> None:
+    assert_only(check(stmt("It is the highest.", STATUS1), reads=[R2]), "order_in_text")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["It is due next week.", "It was checked last month.", "It is at least 6.5."],
+)
+def test_a_relative_time_or_at_least_is_no_order_word(text: str) -> None:
+    result = check(stmt(text, STATUS1), reads=[R2])
+    assert "order_in_text" not in codes(result)
+
+
+def test_a_range_keeps_its_own_rule() -> None:
+    facts = (cell("r2", 1, "score", 6.5), cell("r2", 2, "score", 3))
+    result = check(stmt("Scores range between 3 and 6.5.", *facts), reads=[R2])
+    assert "superlative_unsupported" in codes(result)
+    assert "order_in_text" not in codes(result)
+
+
+def test_the_order_in_text_reason_points_at_the_order_statement_and_holds_no_data() -> None:
+    message = Reason("order_in_text", 2, None).message
+    assert message.startswith("Statement 2 ")
+    assert '{"order": {"read": "rN", "name": "<column>"}}' in message
+    assert "9" not in message and "score" not in message
+
+
+def test_the_order_statement_is_the_way_to_say_it() -> None:
+    result = check(
+        ostmt(name="title"), stmt("It is open.", cell("r2", 1, "status", "open")), reads=[_top()]
+    )
+    assert _written(result) == ['"Fix login" has the highest score, 9.', "It is open."]
+
+
+def test_a_next_appointment_is_an_order_statement_and_its_times_a_text_statement() -> None:
+    # The partner's appointments keep the day and the start apart; "next" is a
+    # filtered order statement, and the time a text line beside it (#713).
+    appts = {"one": "appointment", "many": "appointments"}
+    rows = [
+        {
+            **row(3, title="Dentist check-up", date="Mon 2027-01-04", start="09:15"),
+            "with": "Dr. Sample",
+        },
+        {
+            **row(9, title="Dentist check-up", date="Mon 2027-02-15", start="10:00"),
+            "with": "Dr. Sample",
+        },
+    ]
+    where = [
+        {"field": "title", "op": "contains", "value": "Dentist"},
+        {"field": "date", "op": ">=", "value": "2027-01-02"},
+    ]
+
+    def read(**extra: Any) -> RecordedRead:
+        args = {"station": "station-a", "id": "table-a", "where": where, "sort": ["date", "start"]}
+        return rows_read("r2", rows, args={**args, **extra.pop("args", {})}, row_is=appts, **extra)
+
+    text = stmt(
+        "It starts at 09:15 with Dr. Sample.",
+        cell("r2", 3, "start", "09:15"),
+        cell("r2", 3, "with", "Dr. Sample"),
+    )
+    complete = read(total=2)
+    result = check(ostmt(name="title"), text, reads=[complete])
+    assert _written(result) == [
+        'Of the appointments that have title containing "Dentist" and have date on or after '
+        '"2027-01-02", "Dentist check-up" has the earliest date, Mon 2027-01-04.',
+        "It starts at 09:15 with Dr. Sample.",
+    ]
+    # Every matching row given: not partial, though the where keeps it from exact.
+    assert result.statements[0].exact_reads == frozenset()
+    assert _partial(result, complete) == [False, False]
+    limited = read(total=2, complete=False, args={"limit": 1})
+    assert _partial(check(ostmt(name="title"), text, reads=[limited]), limited) == [True, True]
