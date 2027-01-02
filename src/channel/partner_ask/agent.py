@@ -180,7 +180,11 @@ off, and counts as refused.
 - To give a count, or to say there are none, send a count statement instead of text: \
 {{"count": {{"read": "rN"}}}}, with "key" for one entry of a count_by read. Code writes its \
 sentence from that read's own filters, so filter the read to exactly what the question \
-asks; to say there are none, filter it to exactly what is missing. A text statement may \
+asks; to say there are none, filter it to exactly what is missing. For the highest, lowest, \
+latest or earliest, send an order statement instead of text: \
+{{"order": {{"read": "rN", "name": "<column>"}}}}, for a read sorted by the one column the \
+question orders by, with name the column that names the row (its title, name or date). Code \
+writes its sentence from the read's first row. A text statement may \
 not give a count, in digits or in words. Nor may a text statement say, in any words, that \
 something is not so, is missing, is left out or is all there is (no, not, never, nothing, \
 without, missing, unknown, only, just, except, pending, or a word ending in n't). To answer \
@@ -188,7 +192,7 @@ no, send the count statement of 0, or the one cell that answers it ("It is close
 neither answers the question, don't call submit_answer. A cited value that holds such words \
 may be quoted whole, in quote marks. If an answer is refused for saying something is missing, \
 or something of all the rows or of rows it does not cite, the last try may send only count \
-statements.
+or order statements.
 - Give each statement its project: one of the project ids, or null when it is about no \
 one project.
 - List the facts each text statement rests on, 1 to 16. Each fact names a read and a kind:

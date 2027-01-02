@@ -3,7 +3,9 @@
   "about": "Made-up questions over the stand-in partner's made-up data (tests/partner_ask_fake/data.py, default_data, its clock at Mon 2027-01-04T09:30:00-05:00). Nothing here is real. Each question's expect has the same shape as the local partner's questions, so one grader serves both: result (answer or not_supported), partial (whether a right answer is flagged partial; only with answer), must (each a string, or a list of alternatives of which one is enough), must_not (strings a right answer never holds) and cite (station/dataset tables some statement must cite). must and must_not match the statements' text ignoring case and collapsing whitespace, only where the characters on both sides of a match are not letters or digits. partial null or absent leaves the answer's partial flag ungraded. stresses names the answer-check rules a question stresses (answer_check.REASON_CODES) and gaps the check's known gaps.",
   "excluded_reason_codes": {
     "unknown_read": "Citing a read id the question never made is a bookkeeping slip by the model; no wording of a question leads to it, and earlier turns carry no read ids.",
-    "text_after_none": "Set by the session on the try after a claim of none was refused (#709), not by the wording of one submission; tests/unit/test_partner_ask_tools.py covers it."
+    "text_after_none": "Set by the session on the try after a claim of none was refused (#709), not by the wording of one submission; tests/unit/test_partner_ask_tools.py covers it.",
+    "order_unwritable": "Refused only for an order statement whose read the model chose badly (not sorted, searched, counted, or with a value, name or filter code can't say); no wording of a question leads to it. tests/unit/test_answer_check.py covers it (#711).",
+    "order_unsure": "Needs a sorted read the partner could not fully order or compare, or rows given out of order; the made-up tables hold one kind of value per column. tests/unit/test_answer_check.py covers it (#711)."
   },
   "gaps": {
     "wrong_link": "Two facts that are each in a cited row, joined as if they were about the same thing.",

@@ -1184,7 +1184,19 @@ def test_the_prompt_says_a_text_statement_may_not_say_something_is_missing() -> 
     assert "say what the cited cells do hold" not in template
     assert (
         "If an answer is refused for saying something is missing, or something of all the "
-        "rows or of rows it does not cite, the last try may send only count statements." in template
+        "rows or of rows it does not cite, the last try may send only count or order statements."
+        in template
+    )
+
+
+def test_the_prompt_offers_the_order_statement() -> None:
+    # #711: code writes the highest, lowest, latest or earliest.
+    template = " ".join(ag.ASK_TEMPLATE.split())
+    assert (
+        "For the highest, lowest, latest or earliest, send an order statement instead of "
+        'text: {"order": {"read": "rN", "name": "<column>"}}, for a read sorted by the one '
+        "column the question orders by, with name the column that names the row (its title, "
+        "name or date). Code writes its sentence from the read's first row." in template
     )
     assert "A cited value that holds such words may be quoted whole, in quote marks." in template
 
