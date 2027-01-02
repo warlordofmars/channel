@@ -7585,3 +7585,80 @@ def test_a_next_appointment_is_an_order_statement_and_its_times_a_text_statement
     assert _partial(result, complete) == [False, False]
     limited = read(total=2, complete=False, args={"limit": 1})
     assert _partial(check(ostmt(name="title"), text, reads=[limited]), limited) == [True, True]
+
+
+# --- follow-ups from the scored set on 8e41508 (#716) ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("The record goes back to Sun 2026-03-08.", "order_in_text"),
+        ("The days date back to Sun 2026-03-08.", "order_in_text"),
+        ("It dates back to Sun 2026-03-08.", "order_in_text"),
+        ("The days run from Sun 2026-03-08 through Fri 2027-01-01.", "superlative_unsupported"),
+        ("The data stretches from Sun 2026-03-08 to Fri 2027-01-01.", "superlative_unsupported"),
+        ("You have run out of paper.", "none_unsupported"),
+        ("It ran out last week.", "none_unsupported"),
+        ("It is running out.", "none_unsupported"),
+    ],
+)
+def test_the_scored_sets_uncovered_words_are_read(text: str, code: str) -> None:
+    days = rows_read(
+        "r2", [row(1, day="Sun 2026-03-08", kwh=15.2), row(2, day="Fri 2027-01-01", kwh=22.3)]
+    )
+    facts = (cell("r2", 1, "day", "Sun 2026-03-08"), cell("r2", 2, "day", "Fri 2027-01-01"))
+    cited = facts if "2027" in text else facts[:1] if "2026" in text else ()
+    result = check(stmt(text, *(cited or (cell("r2", 1, "kwh", 15.2),))), reads=[days])
+    assert result.ok is False
+    assert code in codes(result)
+
+
+def test_a_filter_said_twice_is_said_once() -> None:
+    on_way = {"field": "status", "op": "=", "value": "on its way"}
+    read = rows_read("r2", [], args=_count_args(on_way, on_way), total=3)
+    assert _written(check(cstmt(), reads=[read])) == ['3 reviews have status "on its way".']
+
+
+def test_a_filter_on_an_empty_cell_is_said_last() -> None:
+    empty = {"field": "delivered", "op": "=", "value": None}
+    before = {"field": "eta", "op": "<", "value": "2027-01-02"}
+    read = rows_read("r2", [], args=_count_args(empty, before), total=0)
+    assert _written(check(cstmt(), reads=[read])) == [
+        'No reviews have eta before "2027-01-02" and have nothing in delivered.'
+    ]
+    something = {"field": "delivered", "op": "!=", "value": None}
+    read = rows_read("r2", [], args=_count_args(something, before), total=2)
+    assert _written(check(cstmt(), reads=[read])) == [
+        '2 reviews have eta before "2027-01-02" and have something in delivered.'
+    ]
+
+
+def test_run_out_passes_only_beside_a_cited_zero() -> None:
+    # #716: "has run out" is backed by a cited 0; without one it is a claim of none.
+    stock = rows_read(
+        "r2", [row(1, item="Printer paper", on_hand=0), row(2, item="Tape", on_hand=3)]
+    )
+    paper = cell("r2", 1, "item", "Printer paper")
+    assert_ok(
+        check(
+            stmt(
+                "You have run out of Printer paper, with 0 on hand.",
+                paper,
+                cell("r2", 1, "on_hand", 0),
+            ),
+            reads=[stock],
+        )
+    )
+    result = check(stmt("You have run out of Printer paper.", paper), reads=[stock])
+    assert_only(result, "none_unsupported")
+    tape = (cell("r2", 2, "item", "Tape"), cell("r2", 2, "on_hand", 3))
+    assert_only(
+        check(stmt("Tape has run out, with 3 on hand.", *tape), reads=[stock]), "none_unsupported"
+    )
+    # A cited 0 lends nothing to any other negation word.
+    result = check(
+        stmt("Printer paper is not stocked, with 0 on hand.", paper, cell("r2", 1, "on_hand", 0)),
+        reads=[stock],
+    )
+    assert_only(result, "none_unsupported")
