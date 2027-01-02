@@ -1176,8 +1176,15 @@ def test_the_prompt_says_a_text_statement_may_not_say_something_is_missing() -> 
         "left out or is all there is (no, not, never, nothing, without, missing, unknown, only, "
         "just, except, pending, or a word ending in n't)." in template
     )
-    assert "To answer no, send the count statement of 0, or say what the cited cells do hold." in (
-        template
+    # #709: no invitation to reword a "no" into what the cells hold.
+    assert (
+        'To answer no, send the count statement of 0, or the one cell that answers it ("It is '
+        "closed\"); if neither answers the question, don't call submit_answer." in template
+    )
+    assert "say what the cited cells do hold" not in template
+    assert (
+        "If an answer is refused for saying something is missing or that there is none, the "
+        "last try may send only count statements." in template
     )
     assert "A cited value that holds such words may be quoted whole, in quote marks." in template
 

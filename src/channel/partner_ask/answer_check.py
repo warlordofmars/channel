@@ -180,7 +180,12 @@ How the text is read:
   "Missing", and a column name, lend it nothing, since any cell can be
   cited to borrow its words. "left out" beside a value holding
   LEFT_OUT_MARKER is the partner's own word, and the left-out rule asks
-  for it. The older none list is read everywhere, as before.
+  for it. The older none list is read everywhere, as before. After a try
+  refused as a claim of none, the ask session shuts its last try to text
+  (``text_statements=False``: every text statement is ``text_after_none``,
+  #709), since the refusal pushed a true "holds no price" into a false
+  "holds a price column" in scored round 1 on 193481f: a count statement
+  or no answer are the only ways out.
 - **Bounds and ranges are order claims.** A bound every row keeps to, or
   a word for the highest or lowest ("peaked at", "up to", "as low as", "3
   or more", "and lower", "leads", any superlative ending in "est") is the
@@ -330,6 +335,8 @@ Known right answers refused, by design:
   Mon 2027-01-11", "It is just after lunch", and a value with a negation
   written unquoted ("It is Not started"). Say what the cells hold ("It is
   closed"), quote the value whole, or send a count statement of 0;
+- any text statement on the last try after a claim of none was refused
+  (#709), even one that passed on the first try;
 - "the other review, Update docs" and "the rest score 3" refer to a cited
   row, and are refused as claims about the rows not cited; "2 reviews are
   open overall" is refused for "overall"; "Only 2 reviews are open" for
@@ -389,6 +396,7 @@ REASON_CODES = (
     "count_unsure",
     "count_unwritable",
     "none_unsupported",
+    "text_after_none",
     "word_search_none",
     "superlative_unsupported",
     "summary_unsupported",
@@ -1940,8 +1948,13 @@ _SENTENCES: Mapping[str, str] = MappingProxyType(
             "or pending, or one ending in n't), or says something of all, every, each or both "
             "rows, or of rows it does not cite. A text statement may not. To say there are "
             "none, send a count statement for a read filtered to exactly what is missing, and "
-            "code writes the sentence. Otherwise say only what the cited cells hold; a cited "
-            "value that holds such a word may be quoted whole, in quote marks."
+            "code writes the sentence: the next try may send only count statements. If no "
+            "count statement answers the question, don't submit an answer."
+        ),
+        "text_after_none": (
+            "is a text statement, but the last try said that something is not so, is missing "
+            "or that there is none, so this try may send only count statements. If no count "
+            "statement answers the question, don't submit an answer."
         ),
         "word_search_none": (
             "rests on a total of 0 after a word search alone. The only wording allowed is: "
@@ -2017,16 +2030,19 @@ def check_answer(
     station_hint: str | None,
     *,
     question: str | None = None,
+    text_statements: bool = True,
 ) -> CheckResult:
     """Accept or refuse a ``submit_answer`` call. Never raises.
 
     ``reads`` are this question's recorded reads only, ``projects`` the
     swap's projects, ``station_hint`` the request's ``station`` or None, and
     ``question`` the person's question, whose cutoffs a statement may say
-    back in one fixed wording (see the module docstring).
+    back in one fixed wording (see the module docstring). With
+    ``text_statements`` false, every text statement is ``text_after_none``
+    and only count statements are checked (#709).
     """
     try:
-        return _check(submission, reads, projects, station_hint, question)
+        return _check(submission, reads, projects, station_hint, question, text_statements)
     except Exception:
         # Fail closed. Nothing reachable is known to raise; this is the
         # backstop for a value no JSON can make (and deep recursion).
@@ -2039,6 +2055,7 @@ def _check(
     projects: Sequence[Project],
     station_hint: str | None,
     question: str | None,
+    text_statements: bool,
 ) -> CheckResult:
     raw = submission.get("statements") if isinstance(submission, Mapping) else None
     if not isinstance(raw, (list, tuple)) or not 1 <= len(raw) <= MAX_STATEMENTS:
@@ -2062,6 +2079,10 @@ def _check(
             if statement is None:
                 continue
             statements.append(statement)
+        elif not text_statements:
+            # The last try was a claim of none (#709): text can't reword it.
+            reasons.append(Reason("text_after_none", position, None))
+            continue
         else:
             statement, shape = _parse_statement(raw_statement, position)
             if statement is None:

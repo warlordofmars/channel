@@ -504,3 +504,72 @@ def test_submit_answer_offers_count_statements_and_text_facts_of_cells_and_the_c
 
 def test_the_cut_off_text_gives_the_facts_budget() -> None:
     assert "at most 8 short statements and 40 facts in all" in tl.CUT_OFF
+
+
+# --- #709: after a claim of none is refused, only counts may follow ----------------------
+# Scored round 1 on 193481f: "the data holds no cost or price" was refused as a claim
+# of none, and the retry dropped the "no" and said the data "holds a price column".
+
+NONE_STATEMENT: dict[str, Any] = {
+    "text": "It isn't closed.",
+    "project": "project-a",
+    "facts": [
+        {
+            "read": "r2",
+            "kind": "cell",
+            "row": "station-a/table-a/1",
+            "column": "status",
+            "value": "open",
+        }
+    ],
+}
+
+
+async def test_after_a_claim_of_none_is_refused_the_last_try_may_send_only_counts() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    assert status == "error"
+    assert text.startswith(tl.REFUSED_ONCE)
+    assert f"\n{tl.COUNTS_ONLY}\n" in text
+    assert text.endswith(tl.TRY_AGAIN)
+    assert rig.session.counts_only
+    # A text statement, even one that passes on its own, is refused.
+    status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT])
+    assert (status, text) == ("error", tl.REFUSED_TWICE)
+    assert rig.session.refusals == [("none_unsupported",), ("text_after_none",)]
+    assert rig.session.passed is None and rig.session.finished
+
+
+async def test_after_a_claim_of_none_is_refused_a_count_statement_passes() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[NONE_STATEMENT])
+    assert (await rig.run("submit_answer", statements=[TOTAL_STATEMENT]))[1] == tl.PASSED
+    assert rig.session.passed is not None
+    assert [s.text for s in rig.session.passed.statements] == [COUNT_TEXT]
+
+
+async def test_after_a_claim_of_none_the_passed_text_is_not_offered() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    status, text = await rig.run("submit_answer", statements=[CELL_STATEMENT, NONE_STATEMENT])
+    assert status == "error"
+    assert tl.passed_text((1,)) not in text
+    assert f"\n{tl.COUNTS_ONLY}\n" in text
+
+
+async def test_other_refusals_still_allow_text_on_the_last_try() -> None:
+    rig = Rig()
+    await _two_reads(rig)
+    await rig.run("submit_answer", statements=[UNSUPPORTED_STATEMENT])
+    assert not rig.session.counts_only
+    assert (await rig.run("submit_answer", statements=[CELL_STATEMENT]))[1] == tl.PASSED
+
+
+def test_the_counts_only_text_says_what_the_last_try_may_send() -> None:
+    assert tl.COUNTS_ONLY == (
+        "Your answer said that something is not so, is missing or that there is none, so "
+        "this last try may send only count statements: no text statement, not even one "
+        "that passed. If no count statement answers the question, stop instead."
+    )

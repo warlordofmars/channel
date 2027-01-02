@@ -280,6 +280,13 @@ TRY_AGAIN = (
     "support an answer, stop instead."
 )
 REFUSED_TWICE = "The answer was refused again. The question ends without an answer."
+# Sent with the reasons when a refused try drew none_unsupported (#709), in
+# place of the passed statements' line: the last try may not reword a "no".
+COUNTS_ONLY = (
+    "Your answer said that something is not so, is missing or that there is none, so "
+    "this last try may send only count statements: no text statement, not even one "
+    "that passed. If no count statement answers the question, stop instead."
+)
 # Sent as the next message when the model's reply was cut off at its output cap.
 CUT_OFF = (
     "Your last reply was cut off: it was longer than you may write at once, so nothing "
@@ -352,6 +359,9 @@ class AskSession:
     finished: bool = False
     # Each refused try's codes, in order (see :func:`try_codes`).
     refusals: list[tuple[str, ...]] = field(default_factory=list)
+    # A refused try drew none_unsupported: the next may send only count
+    # statements, so a true "no" can't be reworded into a false claim (#709).
+    counts_only: bool = False
 
     def cut_off(self, can_go_on: bool) -> bool:
         """Count a reply cut off at the model's output cap as a refused try.
@@ -440,6 +450,7 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.projects,
         session.station_hint,
         question=session.question,
+        text_statements=not session.counts_only,
     )
     if result.ok:
         session.passed = result
@@ -450,7 +461,11 @@ def _submit(session: AskSession, statements: Any, tool_context: ToolContext) -> 
         session.finish(tool_context)
         return _result(REFUSED_TWICE, ok=False)
     reasons = "\n".join(f"- {reason.message}" for reason in result.reasons)
-    passed = passed_text(result.passed)
+    if any(reason.code == "none_unsupported" for reason in result.reasons):
+        session.counts_only = True
+        passed = COUNTS_ONLY
+    else:
+        passed = passed_text(result.passed)
     lines = [REFUSED_ONCE, reasons, *([passed] if passed else []), TRY_AGAIN]
     return _result("\n".join(lines), ok=False)
 
