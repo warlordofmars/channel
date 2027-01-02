@@ -6840,3 +6840,12 @@ def test_advice_phrased_with_a_negation_is_refused() -> None:
     text = "An open status does not mean Fix login is late."
     result = check(stmt(text, *facts, project="project-a"), reads=[R2])
     assert_only(result, "none_unsupported")
+
+
+def test_a_column_named_only_by_separators_names_nothing() -> None:
+    # "_" spaced out is no text: it is written nowhere, and hides no negation.
+    read = rows_read("r2", [row(1, title="Fix login", **{"_": "Not started"})])
+    facts = (cell("r2", 1, "title", "Fix login"), cell("r2", 1, "_", "Not started"))
+    assert_ok(check(stmt('"Fix login" is Not started.', *facts), reads=[read]))
+    result = check(stmt('"Fix login" is Not started, not closed.', *facts), reads=[read])
+    assert_only(result, "none_unsupported")
