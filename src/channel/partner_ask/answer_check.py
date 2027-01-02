@@ -77,20 +77,26 @@ How the text is read:
   latest or earliest may be an order statement: ``{"order": {"read":
   "rN", "name": "<column>"}, "project": ...}``, text and facts only null or
   empty. Channel writes it from the ``rows`` read's first row, in its first
-  sort column: highest or lowest for a number, latest or earliest for a
-  §4.2 date or time (``ORDER_WORDS``), and no other kind of value. The
-  optional ``name`` column's cell names the row, a date or number as it is
-  and any other text quoted as a filter value is; with none, "The highest
-  kwh is 31.7." The read's filters lead ('Of the reviews that have status
-  "open", ...'), in the count sentence's words, and a tie with the given
-  second row adds ", as does at least one other <row>". A search, a
-  ``count_by``, no row, or a value, name, filter, column or row word it
-  can't say is ``order_unwritable``; ``not_ordered``, ``not_compared`` or
-  the sort column in ``empty_columns`` is ``order_unsure``. Its facts are
-  the first row's cells, and its read is exact for it (§7 (b)) only with
-  no ``where``, and a second row whose value differs (a date by its day)
-  or a total of 1. The sentence meets the text rules and the project rules
-  as a count's does.
+  sort column: highest or lowest for a finite number (never written with an
+  exponent), latest or earliest for a real §4.2 date or time whose weekday
+  fits (``ORDER_WORDS``), and no other kind of value. The optional ``name``
+  column's cell names the row: a date as it is, other text quoted as a
+  filter value is, never a number, and nothing when it is the sort column.
+  With none, "The highest kwh is 31.7." The read's filters lead ('Of the
+  reviews that have status "open", ...'), in the count sentence's words,
+  and a tie with the given second row adds ", as does at least one other
+  <row>". A search, a ``count_by``, no row, or a value, name, filter,
+  column or row word it can't say is ``order_unwritable``. ``not_ordered``,
+  ``not_compared``, the sort column in ``empty_columns``, or any later row
+  it was given whose value is of another kind or further along the order
+  (times with offsets by their instant, other dates by day) is
+  ``order_unsure``; a row given twice is one row, and one with nothing
+  there no rival. Its facts are the first row's cells, and its read is
+  exact for it (§7 (b)) only with no ``where``, and a second row whose
+  value differs (a date by its day) or a total of 1. The sentence meets
+  the text rules and the project rules as a count's does. Like a count, it
+  trusts the partner to have applied its filters: a first row that doesn't
+  match one is not caught.
 - **Code writes every count (#694).** A count, or a claim that there are
   none, is a count statement: ``{"count": {"read": "rN"}, "project": ...}``,
   with ``"key"`` for one entry of a ``count_by`` read; a left-out project is
@@ -367,12 +373,11 @@ list of the general words), and lives in this module.
 from __future__ import annotations
 
 import dataclasses
-import json
 import re
 import unicodedata
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import MappingProxyType
 from typing import Any, cast
@@ -3286,6 +3291,8 @@ def _order_text(read: RecordedRead, name: str | None) -> tuple[str, tuple[Fact, 
     key = sort[0]
     descending = key.startswith("-")
     column = key[1:] if descending else key
+    if name == column:
+        name = None  # the value is the sort column's own: nothing names the row
     empty = result.get("empty_columns")
     empty_names = [empty] if isinstance(empty, str) else _texts_in(empty)
     unreadable = _truthy(empty) and not isinstance(empty, (str, list, tuple))
@@ -3324,20 +3331,25 @@ def _order_text(read: RecordedRead, name: str | None) -> tuple[str, tuple[Fact, 
     ):
         return "order_unwritable"
     # The partner sorts (§4.2); Channel still never calls the first row the
-    # highest while a later row it gave is higher.
-    later = [other.get(column) for other in rows[1:] if isinstance(other, Mapping)]
-    if any(_beyond(kind, descending, value, other) for other in later):
+    # highest while a later row it gave is higher, or of another kind. A row
+    # given twice is one row, and one with nothing there is no rival.
+    later = [
+        other.get(column)
+        for other in rows[1:]
+        if isinstance(other, Mapping) and other.get("ref") != first["ref"]
+    ]
+    held = [other for other in later if not _nothing(other)]
+    if any(_order_kind(other) != kind or _beyond(kind, descending, value, other) for other in held):
         return "order_unsure"
     one, many = nouns
     word = ORDER_WORDS[(kind, descending)]
     said = _order_value(value)
-    second = rows[1] if len(rows) > 1 and isinstance(rows[1], Mapping) else None
-    second_value = second.get(column) if second is not None else None
+    second: Any = later[0] if later else _NO_ROW
     if name_words is None:
         body = f"the {word} {column_words} is {said}"
     else:
         body = f"{name_words} has the {word} {column_words}, {said}"
-        if second is not None and _same_value(value, second_value):
+        if second is not _NO_ROW and _same_value(value, second):
             body += f", as does at least one other {one}"
     prefix = (
         f"Of the {many} that {' and '.join(str(c) for c in conditions)}, " if conditions else ""
@@ -3359,36 +3371,73 @@ def _order_text(read: RecordedRead, name: str | None) -> tuple[str, tuple[Fact, 
     total = _num(result.get("total"))
     # §7 (b): no where (the search and not_ordered are refused above), and
     # a second row that differs, or the only matching row.
-    differs = second is not None and _differs(kind, value, second_value)
+    differs = second is not _NO_ROW and _differs(value, second)
     exact = not raw_where and (total == 1 or differs)
     return text, tuple(facts), exact
 
 
+_NO_ROW: Any = object()  # no second row given
+_WEEKDAY_NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+_OrderKey = tuple[str, Any, "datetime | None"]
+
+
+def _order_key(value: Any) -> _OrderKey | None:
+    """What an order compares: ("number", a finite Decimal, None), or
+    ("date", its day, its instant when it has a clock and an offset) for a
+    §4.2 date or time that is real and whose weekday fits; else None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = _num(value)
+        return ("number", number, None) if number is not None else None
+    if not (isinstance(value, str) and _ORDER_DATE.fullmatch(value)):
+        return None
+    weekday, _, iso = value.rpartition(" ")
+    try:
+        if "T" in iso:
+            moment = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            day, instant = moment.date(), moment if moment.tzinfo is not None else None
+        else:
+            day, instant = date.fromisoformat(iso), None
+    except ValueError:
+        return None
+    if weekday and _WEEKDAY_NAMES[day.weekday()] != weekday:
+        return None
+    return "date", day, instant
+
+
 def _order_kind(value: Any) -> str | None:
     """ "number", "date" (a §4.2 date or time) or None for any other value."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return "number"
-    if isinstance(value, str) and _ORDER_DATE.fullmatch(value):
-        day = _parse_date(_ISO_DATE.search(value).group())  # type: ignore[union-attr]
-        return "date" if day is not None else None
-    return None
+    key = _order_key(value)
+    return key[0] if key is not None else None
+
+
+def _nothing(value: Any) -> bool:
+    """Nothing there (§4.2): null, absent or blank."""
+    return value is None or (isinstance(value, str) and not value.strip())
 
 
 def _order_value(value: Any) -> str:
-    """A number or a date as the sentence writes it: exactly as given."""
-    return value if isinstance(value, str) else json.dumps(value)
+    """A number or a date as the sentence writes it: a date exactly as given,
+    a number as the partner wrote it but never with an exponent."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        return str(value)
+    if value == 0:
+        return "0"
+    text = repr(value)
+    return format(Decimal(text), "f") if "e" in text.casefold() else text
 
 
 def _name_words(value: Any) -> str | None:
-    """The cell naming the first row: a date or number as given, other text
-    quoted (as a filter value is), or None when it can't be said."""
-    if _order_kind(value) is not None:
-        return _order_value(value)
-    if isinstance(value, str) and value.strip():
-        return _quoted(value)
-    return None
+    """The cell naming the first row: a real date as given, other text quoted
+    (as a filter value is), or None when it can't be said. A number names no
+    row ("12.5 has the highest kwh" reads as an amount), and nor does a text
+    shaped as a date that is not real or whose weekday is wrong."""
+    if _order_kind(value) == "date":
+        return str(value)
+    if not isinstance(value, str) or not value.strip() or _ORDER_DATE.fullmatch(value):
+        return None
+    return _quoted(value)
 
 
 def _row_nouns(result: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -3402,36 +3451,33 @@ def _row_nouns(result: Mapping[str, Any]) -> tuple[str, str] | None:
 
 
 def _same_value(first: Any, second: Any) -> bool:
-    """The same value, for saying a tie: equal numbers or identical text."""
-    if _order_kind(first) == "number" and _order_kind(second) == "number":
-        return bool(first == second)
-    return isinstance(second, str) and first == second
+    """The same value, for saying a tie: equal numbers, or the same text."""
+    a, b = _order_key(first), _order_key(second)
+    if a is None or b is None or a[0] != b[0]:
+        return False
+    return bool(a[1] == b[1]) if a[0] == "number" else first == second
 
 
 def _beyond(kind: str, descending: bool, first: Any, other: Any) -> bool:
-    """``other`` is of the same kind as ``first`` and further along the order
-    than it: higher or later when sorted down, lower or earlier when up.
-    Dates by their day."""
-    if _order_kind(other) != kind:
-        return False
-    if kind == "number":
-        return bool(other > first) if descending else bool(other < first)
-    day, other_day = _ISO_DATE.search(first), _ISO_DATE.search(other)
-    if day is None or other_day is None:
-        return False
-    return other_day.group() > day.group() if descending else other_day.group() < day.group()
+    """``other``, of ``first``'s kind, is further along the order than it:
+    higher or later when sorted down, lower or earlier when up. Two times
+    with offsets by their instant, any other date by its day."""
+    a, b = cast(_OrderKey, _order_key(first)), cast(_OrderKey, _order_key(other))
+    if kind == "date" and a[2] is not None and b[2] is not None:
+        mine, theirs = a[2], b[2]
+    else:
+        mine, theirs = a[1], b[1]
+    return bool(theirs > mine) if descending else bool(theirs < mine)
 
 
-def _differs(kind: str, first: Any, second: Any) -> bool:
-    """The second row's value is not the first's: for exactness, a date
-    differs only by its day, and a value of no kind always differs."""
-    if _order_kind(second) != kind:
+def _differs(first: Any, second: Any) -> bool:
+    """The second row's value is not the first's, for exactness: nothing
+    there differs, and a date differs only by its day. ``second`` is of
+    ``first``'s kind or nothing (the caller refused any other)."""
+    if _nothing(second):
         return True
-    if kind == "number":
-        return bool(first != second)
-    day = _ISO_DATE.search(first)
-    other = _ISO_DATE.search(second)
-    return day is None or other is None or day.group() != other.group()
+    a, b = cast(_OrderKey, _order_key(first)), cast(_OrderKey, _order_key(second))
+    return bool(a[1] != b[1])
 
 
 def _count_text(

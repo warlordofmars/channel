@@ -7136,9 +7136,9 @@ def test_an_order_statement_is_written_from_the_first_row() -> None:
         (("-kwh", "day"), DAY_ROWS, "day", "Tue 2026-12-22 has the highest kwh, 31.7."),
         (
             ("-temp_f",),
-            (row(1, room=7, temp_f=-5), row(2, room=8, temp_f=-6.5)),
+            (row(1, room="Back room", temp_f=-5), row(2, room="Hall", temp_f=-6.5)),
             "room",
-            "7 has the highest temp f, -5.",
+            '"Back room" has the highest temp f, -5.',
         ),
         (
             ("-kwh",),
@@ -7340,3 +7340,117 @@ def test_a_later_row_of_another_kind_or_the_same_day_does_not_count_against_the_
     )
     result = check(ostmt(name="title"), reads=[_ordered_read("-due", rows=rows)])
     assert _written(result) == ['"Fix login" has the latest due, Tue 2027-01-12.']
+
+
+def test_a_second_row_with_nothing_there_leaves_the_first_exact() -> None:
+    # A row with nothing in the sort column is no rival: the first row's
+    # value is the only one given, so it is the highest (§7 (b)).
+    read = _ordered_read("-kwh", rows=(DAY_ROWS[0], row(2, day="Mon 2026-12-21", kwh=None)))
+    result = check(ostmt(name="day"), reads=[read])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    assert result.statements[0].exact_reads == frozenset({"r2"})
+
+
+# Review of #711: every given row of another kind, a real clock, a weekday
+# that fits, finite numbers, and a name that names.
+
+
+@pytest.mark.parametrize(
+    ("keys", "second"),
+    [
+        (("-due",), "Tue 2027-01-04 (a Monday)"),  # §4.2's marker for a wrong weekday
+        (("-due",), "Wed 2027-01-05 (a Tuesday)"),
+        (("-due",), 31.7),
+        (("-kwh",), "99"),
+        (("-kwh",), "1"),
+        (("-kwh",), True),
+        (("-kwh",), [3]),
+    ],
+)
+def test_a_later_row_of_another_kind_makes_an_order_unsure(
+    keys: tuple[str, ...], second: Any
+) -> None:
+    column = keys[0].lstrip("-")
+    first_value = "Mon 2027-01-04" if column == "due" else 1
+    rows = (
+        row(1, title="Fix login", **{column: first_value}),
+        row(2, title="Update docs", **{column: second}),
+    )
+    assert_only(check(ostmt(name="title"), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+@pytest.mark.parametrize(
+    ("keys", "values"),
+    [
+        (("-when",), ("Mon 2027-01-04T09:00:00-05:00", "Mon 2027-01-04T17:00:00-05:00")),
+        (("-when",), ("Tue 2027-01-05T01:00:00+09:00", "Mon 2027-01-04T20:00:00-05:00")),
+        (("when",), ("Mon 2027-01-04T20:00:00-05:00", "Tue 2027-01-05T01:00:00+09:00")),
+    ],
+)
+def test_times_are_ordered_by_the_instant(keys: tuple[str, ...], values: tuple[str, str]) -> None:
+    rows = tuple(
+        row(n, title=t, when=v) for n, (t, v) in enumerate(zip(("A", "B"), values, strict=True), 1)
+    )
+    assert_only(check(ostmt(name="title"), reads=[_ordered_read(*keys, rows=rows)]), "order_unsure")
+
+
+def test_a_later_instant_on_the_first_row_passes_with_its_offset() -> None:
+    rows = (
+        row(1, title="A", when="Tue 2027-01-05T01:00:00+09:00"),
+        row(2, title="B", when="Mon 2027-01-04T10:00:00-05:00"),
+    )
+    result = check(ostmt(name="title"), reads=[_ordered_read("-when", rows=rows)])
+    assert _written(result) == ['"A" has the latest when, Tue 2027-01-05T01:00:00+09:00.']
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Fri 2026-12-22",  # 2026-12-22 is a Tuesday
+        "Mon 2027-01-04T99:99:99+99:99",
+        "Mon 2027-01-04T09:30:00+25:00",
+        "2027-02-30",
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+    ],
+)
+def test_a_value_that_is_no_real_date_or_number_is_unwritable(value: Any) -> None:
+    rows = (row(1, day="Tue 2026-12-22", kwh=value),)
+    assert_only(
+        check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)]),
+        "order_unwritable",
+    )
+
+
+@pytest.mark.parametrize("name", ["Fri 2026-12-22", 12.5, 7])
+def test_a_name_that_is_a_wrong_date_or_a_number_is_unwritable(name: Any) -> None:
+    rows = (row(1, day=name, kwh=31.7),)
+    assert_only(
+        check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)]),
+        "order_unwritable",
+    )
+
+
+def test_a_name_that_is_the_sort_column_is_left_out() -> None:
+    assert _written(check(ostmt(name="kwh"), reads=[_ordered_read("-kwh")])) == [
+        "The highest kwh is 31.7."
+    ]
+
+
+@pytest.mark.parametrize(
+    ("value", "said"),
+    [(1e16, "10000000000000000"), (1e-07, "0.0000001"), (-0.0, "0"), (61.0, "61.0"), (25, "25")],
+)
+def test_numbers_are_written_without_exponents(value: float, said: str) -> None:
+    rows = (row(1, day="Tue 2026-12-22", kwh=value),)
+    result = check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows, total=1)])
+    assert _written(result) == [f"Tue 2026-12-22 has the highest kwh, {said}."]
+
+
+def test_a_row_given_twice_is_no_tie_and_no_rival() -> None:
+    rows = (DAY_ROWS[0], DAY_ROWS[0])
+    result = check(ostmt(name="day"), reads=[_ordered_read("-kwh", rows=rows)])
+    assert _written(result) == ["Tue 2026-12-22 has the highest kwh, 31.7."]
+    # With no other row given, a tie can't be ruled out.
+    assert result.statements[0].exact_reads == frozenset()
